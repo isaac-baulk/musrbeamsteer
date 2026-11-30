@@ -54,7 +54,7 @@ from numpy.polynomial.hermite import hermgauss
 from scipy.linalg import solve_triangular
 from scipy.stats import qmc
 from sklearn.gaussian_process import GaussianProcessRegressor
-from sklearn.gaussian_process.kernels import ConstantKernel, Matern
+from sklearn.gaussian_process.kernels import ConstantKernel, Matern, WhiteKernel
 
 
 @dataclass
@@ -667,20 +667,24 @@ def _fit_gp(
 
     dimension = bounds.shape[0]
 
-    kernel = ConstantKernel(
-        1.0,
-        constant_value_bounds=(1e-5, 1e3),
-    ) * Matern(
-        length_scale=np.full(dimension, 0.25),
-        length_scale_bounds=(0.01, 5.0),
-        nu=2.5,
+    kernel = (
+        ConstantKernel(1.0, constant_value_bounds=(1e-6, 1e3))
+        * Matern(
+            length_scale=np.full(dimension, 0.3),
+            length_scale_bounds=(0.05, 5.0),
+            nu=1.5,
+        )
+        + WhiteKernel(
+            noise_level=min(noise_variance_normalized, 0.5),
+            noise_level_bounds=(max(noise_variance_normalized * 0.25, 1e-6), 2.0),
+        )
     )
 
     gp = GaussianProcessRegressor(
         kernel=kernel,
-        alpha=noise_variance_normalized,
+        alpha=1e-10,
         normalize_y=False,
-        n_restarts_optimizer=3,
+        n_restarts_optimizer=8,
         random_state=int(random_state),
     )
     # A fitted kernel with bound-related ConvergenceWarnings is not treated as

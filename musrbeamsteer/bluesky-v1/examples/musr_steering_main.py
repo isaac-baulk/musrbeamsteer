@@ -18,7 +18,7 @@ import pandas as pd
 from blueskysteercore.acquisition import make_live_ibex_dae_acquire, make_synthetic_acquire
 from blueskysteercore.benchmarking import BenchmarkRecorder
 from blueskysteercore.bluesky_integration import minimize_plan
-from blueskysteercore.gp_kg_minimizer import gaussian_initial_coordinates
+from blueskysteercore.gp_kg_minimizer import gaussian_initial_coordinates, default_initial_coordinates
 from blueskysteercore.isis_dae import AcquisitionDuration, make_live_dae
 from blueskysteercore.live_monitor import live_metric_monitor
 from blueskysteercore.musr_metrics import (
@@ -56,14 +56,14 @@ PV_DF = pd.DataFrame(
         ["musr_steering_2", "steering", "1", "IN:MUSR:KEPCO_05:CURRENT:SP", "IN:MUSR:KEPCO_05:CURRENT", 0.01, 0.0, (-1.5, 1.5), 1.0, 0.01, 3, "asym_diff_count_rate"],
         ["musr_focusing_1", "focusing", "2", "IN:MUONFE:GENESYS_03:1:CURR:SP", "IN:MUONFE:GENESYS_03:1:CURR", 0.01, 0.0, (-2.0, 2.0), 1.0, 0.01, 3, "asym_diff_count_rate"],
         ["musr_focusing_2", "focusing", "2", "IN:MUONFE:GENESYS_03:2:CURR:SP", "IN:MUONFE:GENESYS_03:2:CURR", 0.01, 0.0, (-2.0, 2.0), 1.0, 0.01, 3, "asym_diff_count_rate"],
-        ["musr_slits", "collimation", "3", "IN:MUSR:MUONJAWS_01:POSN:SP", "IN:MUSR:MUONJAWS_01:POSN", 0.01, 12.0, (6.0, 20.0), 1.0, 0.01, 3, "asym_diff_count_rate"],
+        ["musr_slits", "collimation", "3", "IN:MUSR:MUONJAWS_01:POSN:SP", "IN:MUSR:MUONJAWS_01:POSN", 0.01, 6.0, (2.0, 20.0), 1.0, 0.01, 3, "asym_diff_count_rate"],
     ],
 )
 
 # Ordered optimisation stages. Repeated groups are intentional.
 
 STEER_ORDER_ACCURACIES = (
-    ("1", 0.001),
+    ("1", 0.01),
     ("2", 0.001),
     ("3", 0.001),
 )
@@ -366,14 +366,17 @@ def make_plan():
                 stage_number, group, accuracy, indices, bounds, metric,
                 minimum_steps, precisions, settle_seconds,
             ) in stages:
-                initial_points = gaussian_initial_coordinates(
-                    bounds,
-                    full_position[indices].tolist(),
-                    n_points=2 * len(indices) + 1,
-                    edge_margin_fraction=INITIAL_EDGE_MARGIN_FRACTION,
-                    precisions=precisions,
-                    random_state=RANDOM_SEED + stage_number,
-                )
+                if len(indices) == 1:
+                    initial_points = default_initial_coordinates(bounds)
+                else:
+                    initial_points = gaussian_initial_coordinates(
+                        bounds,
+                        full_position[indices].tolist(),
+                        n_points=2 * len(indices) + 1,
+                        edge_margin_fraction=INITIAL_EDGE_MARGIN_FRACTION,
+                        precisions=precisions,
+                        random_state=RANDOM_SEED + stage_number,
+                    )
                 required_initial = 2 * len(indices) + 2
                 remaining = (
                     MAX_PERIODS - total_measurements
