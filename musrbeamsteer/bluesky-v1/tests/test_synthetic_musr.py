@@ -365,3 +365,17 @@ def test_example_requires_real_musr_pvs_and_safe_bounds(monkeypatch):
     monkeypatch.setattr(example, "USE_SYNTHETIC_MOTORS", True)
     with pytest.raises(ValueError, match="Invalid safe_bounds"):
         example.make_plan()
+
+
+def test_example_optimisation_stage_uses_group_not_type(monkeypatch):
+    from examples import musr_steering_main as example
+
+    pvs = example.PV_DF.copy()
+    pvs["group"] = "combined"
+    pvs["metric"] = "asym_diff_count_rate"
+    monkeypatch.setattr(example, "PV_DF", pvs)
+    monkeypatch.setattr(example, "STEER_ORDER_ACCURACIES", (("combined", 0.001),))
+    monkeypatch.setattr(example, "PLOT_LIVE", False)
+
+    plan = example.make_plan()
+    plan.close()

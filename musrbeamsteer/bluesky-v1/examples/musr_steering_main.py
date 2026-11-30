@@ -1,85 +1,84 @@
-"""MUSR 2-D steering magnet test, with no muon beam / no DAE required.
+"""MUSR multi-stage beamline optimisation, with no muon beam / no DAE required.
 
-Edit the CONFIGURATION section, especially the actual MUSR steering-magnet
-EPICS setpoint/readback PVs, readback tolerances and approved current bounds.
+Edit the CONFIGURATION section, especially the actual MUSR magnet/slit EPICS
+setpoint/readback PVs, readback tolerances and approved current bounds.
 The old ARGUS magnet PV definitions MUST NOT be reused here.
 
 ``USE_SYNTHETIC_DATA=True``: use simulated data and do not connect to the DAE.
 ``USE_SYNTHETIC_MOTORS=True``: use in-memory motors and do not connect to EPICS.
 The switches are independent, so synthetic data can be tested with real motors
 or live data can be tested with synthetic motors.
-
-The synthetic signal has a position-dependent muon rate (10% at the
-parameter-space boundary) and constant TRUE A(0). Both live-histogram
-INTEGRATED ASYMMETRY and PCA metrics can locate the Kubo--Toyabe centre.
 """
 from __future__ import annotations
 
 from functools import partial
-import ast
-import re
-import pandas as pd
 import numpy as np
+import pandas as pd
 
 from blueskysteercore.acquisition import make_live_ibex_dae_acquire, make_synthetic_acquire
-from blueskysteercore.benchmarking import BenchmarkRecorder, duration_as_dict
+from blueskysteercore.benchmarking import BenchmarkRecorder
 from blueskysteercore.bluesky_integration import minimize_plan
 from blueskysteercore.gp_kg_minimizer import gaussian_initial_coordinates
-from blueskysteercore.live_monitor import live_metric_monitor
 from blueskysteercore.isis_dae import AcquisitionDuration, make_live_dae
+from blueskysteercore.live_monitor import live_metric_monitor
 from blueskysteercore.musr_metrics import (
     asym_diff_count_rate_metric,
+    asym_squared_count_rate_metric,
     integrated_asymmetry_metric,
     pca_asymmetry_metric,
-    asym_squared_count_rate_metric
 )
-
 from blueskysteercore.positioners import make_setpoint_readback_axis
-from blueskysteercore.synthetic import SyntheticMotor, generate_synthetic_musr_data
+from blueskysteercore.synthetic import (
+    SyntheticBeamline,
+    SyntheticQuadrupole,
+    SyntheticSlits,
+    SyntheticSteering,
+)
 
 
 # ========================= CONFIGURATION =========================
 USE_SYNTHETIC_DATA = True  # False: use the LIVE MUSR DAE
 USE_SYNTHETIC_MOTORS = True  # False: use the LIVE MUSR steering magnets
-MAX_PERIODS = 60 #limited by memory card of instrument
+MAX_PERIODS = 60  # limited by memory card of instrument
 PERIOD_PER_POINT = True  # False: one DAE run per point; True: all points in one DAE run
 benchmark_acq = False  # Enable DAE timing and configuration logging.
 
-INSTRUMENT = "MUSR_LONGITUDINAL" #other options: MUSR_TRANSVERSE, EMU, HIFI
+INSTRUMENT = "MUSR_LONGITUDINAL"  # other options: MUSR_TRANSVERSE, EMU, HIFI
 
 PV_DF = pd.DataFrame(
-    columns=["name", "type", "setpoint_pv", "readback_pv", "tolerance", "initial_guess", "safe_bounds", "settle_seconds", "minimum_step_size", "precision", "metric"],
+    columns=[
+        "name", "type", "group", "setpoint_pv", "readback_pv", "tolerance",
+        "initial_guess", "safe_bounds", "settle_seconds",
+        "minimum_step_size", "precision", "metric",
+    ],
     data=[
-        ["musr_steering_1", "steering", "IN:MUSR:KEPCO_04:CURRENT:SP", "IN:MUSR:KEPCO_04:CURRENT", 0.01, 0.0, (-0.5, 0.5), 1.0, 0.01, 3, "integrated_asymmetry"],
-        ["musr_steering_2", "steering", "IN:MUSR:KEPCO_05:CURRENT:SP", "IN:MUSR:KEPCO_05:CURRENT", 0.01, 0.0,(-1.5, 1.5), 1.0, 0.01, 3, "integrated_asymmetry"],
-        ["musr_focusing_1", "focusing", "IN:MUONFE:GENESYS_03:1:CURR:SP", "IN:MUONFE:GENESYS_03:1:CURR", 0.01, 0.0, (-2.0, 2.0), 1.0, 0.01, 3, "asym_diff_count_rate"],
-        ["musr_focusing_2", "focusing", "IN:MUONFE:GENESYS_03:2:CURR:SP", "IN:MUONFE:GENESYS_03:2:CURR", 0.01, 0.0, (-2.0, 2.0), 1.0, 0.01, 3, "asym_diff_count_rate"],
-        ["musr_slits", "collimation", "IN:MUSR:MUONJAWS_01:POSN:SP", "IN:MUSR:MUONJAWS_01:POSN", 0.01, 12.0, (6.0, 20.0), 1.0, 0.01, 3, "asym_diff_count_rate"],
-    ]
+        ["musr_steering_1", "steering", "1", "IN:MUSR:KEPCO_04:CURRENT:SP", "IN:MUSR:KEPCO_04:CURRENT", 0.01, 0.0, (-0.5, 0.5), 1.0, 0.01, 3, "asym_diff_count_rate"],
+        ["musr_steering_2", "steering", "1", "IN:MUSR:KEPCO_05:CURRENT:SP", "IN:MUSR:KEPCO_05:CURRENT", 0.01, 0.0, (-1.5, 1.5), 1.0, 0.01, 3, "asym_diff_count_rate"],
+        ["musr_focusing_1", "focusing", "2", "IN:MUONFE:GENESYS_03:1:CURR:SP", "IN:MUONFE:GENESYS_03:1:CURR", 0.01, 0.0, (-2.0, 2.0), 1.0, 0.01, 3, "asym_diff_count_rate"],
+        ["musr_focusing_2", "focusing", "2", "IN:MUONFE:GENESYS_03:2:CURR:SP", "IN:MUONFE:GENESYS_03:2:CURR", 0.01, 0.0, (-2.0, 2.0), 1.0, 0.01, 3, "asym_diff_count_rate"],
+        ["musr_slits", "collimation", "3", "IN:MUSR:MUONJAWS_01:POSN:SP", "IN:MUSR:MUONJAWS_01:POSN", 0.01, 12.0, (6.0, 20.0), 1.0, 0.01, 3, "asym_diff_count_rate"],
+    ],
 )
 
 # Ordered optimisation stages. Repeated groups are intentional.
+
+STEER_ORDER_ACCURACIES = (
+    ("1", 0.001),
+    ("2", 0.001),
+    ("3", 0.001),
+)
+
+"""
 STEER_ORDER_ACCURACIES = (
     ("steering", 0.1),
     ("focusing", 0.001),
     ("steering", 0.001),
     ("collimation", 0.001),
 )
+"""
+
 
 MOVE_TIMEOUT_SECONDS = 30.0
-
-SYNTHETIC_MOTORS = tuple(
-    SyntheticMotor(
-        name=row["name"],
-        setpoint_pv=row["setpoint_pv"],
-        readback_pv=row["readback_pv"],
-        safe_bounds=row["safe_bounds"],
-        initial_value=row["initial_guess"],
-        readback_tolerance=row["tolerance"],
-        timeout=MOVE_TIMEOUT_SECONDS,
-    )
-    for _, row in PV_DF.iterrows()
-)
 
 INITIAL_EDGE_MARGIN_FRACTION = 0.10  # keep initial points 10% from each edge
 # Each dimension is sampled with sigma=distance to the nearest bound / 3.
@@ -90,17 +89,20 @@ INITIAL_EDGE_MARGIN_FRACTION = 0.10  # keep initial points 10% from each edge
 DURATION = AcquisitionDuration.events(1_000_000)
 # DURATION = AcquisitionDuration.seconds(10.0)
 
-# N-dimensional simulated sample centre / Gaussian spatial curvature.
+# Synthetic beamline geometry and true optima (used when USE_SYNTHETIC_DATA=True).
 # These describe the synthetic beam, NOT the user's initial guess.
-CENTER = [0.1, -0.3, 0.0, 0.0, 10.0]
-CURVATURE = [3.0, 3.0, 1.0, 1.0, 0.001]  # inverse-square of PV units
+CENTER = [0.1, -0.3, 0.0, 0.0, 10.0]  # per-row true steering/focusing centres
+MIN_BEAM_SIGMA_MM = 2.0
+SAMPLE_HALF_WIDTH_MM = 5.0
+APERTURE_HALF_WIDTH_MM = None  # None: count rate governed by musr_slits
+STEERING_MM_PER_UNIT = 10.0  # transverse shift (mm) per steering unit
+QUAD_DEFOCUS_RATE = 4.0  # beam width growth (mm) per quadrupole unit away from focus
 
 # Static zero-field Gaussian Kubo--Toyabe parameters.
-KT_DELTA_US_INV = 0.75       # KT width Delta in microseconds^-1
-INITIAL_ASYMMETRY = 0.23    # same TRUE t=0 asymmetry at ALL coordinates
+KT_DELTA_US_INV = 0.75  # KT width Delta in microseconds^-1
+INITIAL_ASYMMETRY = 0.23  # same TRUE t=0 asymmetry at ALL coordinates
 MUON_LIFETIME_US = 2.1969811
-COUNTS_PER_GOOD_FRAME = 1000.0  # at the synthetic centre
-EDGE_RATE_FRACTION = 0.10  # expected muons/frame at ANY boundary face
+COUNTS_PER_GOOD_FRAME = 1000.0  # at 100% beam transmission
 GOOD_FRAMES_PER_SECOND = 50.0  # illustrative for SYNTHETIC seconds/events
 BIN_WIDTH_NS = 16.0
 MAX_TIME_US = 32.0
@@ -115,7 +117,7 @@ BACKGROUND_ASYMMETRY = 0.2  # calibrate for real MUSR measurements
 MIN_BIN_COUNTS = 10.0
 
 MAX_MEASUREMENTS = 50
-INITIAL_REPEATS = 2
+INITIAL_REPEATS = 3
 # 0: quiet, 1: measurements + best measured, 2: also show GP estimate/diagnostics.
 VERBOSE = 2
 MINIMUM_ESTIMATE_POINTS = 1024  # used only when VERBOSE=2 (no motor moves)
@@ -131,6 +133,74 @@ PLOT_ASYMMETRY_TIME_WINDOW_NS = (0.0, 32000.0)
 # PLOT_IMAGE_PATH=r"C:\Users\musr\Documents\Isaac\musr_monitor.png".
 PLOT_IMAGE_PATH = None
 # ================================================================
+
+
+def _build_synthetic_beamline() -> SyntheticBeamline:
+    """Build a SyntheticBeamline matching the rows and types in PV_DF."""
+    elements = []
+    steer_axes = ("x", "y")
+    quad_planes = ("x", "y")
+    steer_count = 0
+    quad_count = 0
+
+    for i, row in enumerate(PV_DF.itertuples(index=False)):
+        common = dict(
+            name=row.name,
+            setpoint_pv=row.setpoint_pv,
+            readback_pv=row.readback_pv,
+            safe_bounds=tuple(row.safe_bounds),
+            initial_value=float(row.initial_guess),
+            readback_tolerance=float(row.tolerance),
+            timeout=MOVE_TIMEOUT_SECONDS,
+        )
+        if row.type == "steering":
+            elements.append(
+                SyntheticSteering(
+                    **common,
+                    axis=steer_axes[steer_count % 2],
+                    center=float(CENTER[i]),
+                    mm_per_unit=STEERING_MM_PER_UNIT,
+                )
+            )
+            steer_count += 1
+        elif row.type == "focusing":
+            elements.append(
+                SyntheticQuadrupole(
+                    **common,
+                    plane=quad_planes[quad_count % 2],
+                    focus_center=float(CENTER[i]),
+                    defocus_rate=QUAD_DEFOCUS_RATE,
+                )
+            )
+            quad_count += 1
+        elif row.type == "collimation":
+            elements.append(SyntheticSlits(**common))
+        else:
+            raise ValueError(f"Unsupported synthetic element type {row.type!r}")
+
+    return SyntheticBeamline(
+        elements=tuple(elements),
+        min_beam_sigma=MIN_BEAM_SIGMA_MM,
+        sample_half_width=SAMPLE_HALF_WIDTH_MM,
+        aperture_half_width=APERTURE_HALF_WIDTH_MM,
+    )
+
+
+def _full_simulator(beamline: SyntheticBeamline | None = None):
+    if beamline is None:
+        beamline = _build_synthetic_beamline()
+    return partial(
+        beamline.simulate,
+        delta_us_inv=KT_DELTA_US_INV,
+        initial_asymmetry=INITIAL_ASYMMETRY,
+        duration=DURATION,
+        muon_lifetime_us=MUON_LIFETIME_US,
+        counts_per_frame=COUNTS_PER_GOOD_FRAME,
+        good_frames_per_second=GOOD_FRAMES_PER_SECOND,
+        n_time_bins=N_TIME_BINS,
+        max_time_us=MAX_TIME_US,
+        rng=np.random.default_rng(RANDOM_SEED),
+    )
 
 
 def make_simulator():
@@ -160,7 +230,7 @@ def _metric_for_group(metric_name: str):
 
 def _validate_pv_configuration() -> None:
     required = {
-        "name", "type", "setpoint_pv", "readback_pv", "tolerance",
+        "name", "type", "group", "setpoint_pv", "readback_pv", "tolerance",
         "initial_guess", "safe_bounds", "settle_seconds",
         "minimum_step_size", "precision", "metric",
     }
@@ -168,6 +238,8 @@ def _validate_pv_configuration() -> None:
         raise ValueError(f"PV_DF columns must be exactly {sorted(required)}")
     if PV_DF.empty or PV_DF["name"].duplicated().any():
         raise ValueError("PV_DF must contain unique motor names")
+    if USE_SYNTHETIC_DATA and len(CENTER) != len(PV_DF):
+        raise ValueError("CENTER length must match the number of rows in PV_DF")
     if not USE_SYNTHETIC_MOTORS and (
         PV_DF["setpoint_pv"].eq("").any() or PV_DF["readback_pv"].eq("").any()
     ):
@@ -185,31 +257,12 @@ def _validate_pv_configuration() -> None:
             raise ValueError(f"Invalid timing/tolerance for {row.name!r}")
         if not isinstance(row.precision, (int, np.integer)) or row.precision < 0:
             raise ValueError(f"Invalid precision for {row.name!r}")
-    known_groups = set(PV_DF["type"])
+    known_groups = set(PV_DF["group"])
     for group, accuracy in STEER_ORDER_ACCURACIES:
         if group not in known_groups:
             raise ValueError(f"Optimisation group {group!r} has no PV_DF rows")
         if not np.isfinite(accuracy) or accuracy <= 0:
             raise ValueError(f"Invalid accuracy for {group!r}")
-
-
-def _full_simulator():
-    return partial(
-        generate_synthetic_musr_data,
-        center=CENTER,
-        curvature=CURVATURE,
-        bounds=[tuple(value) for value in PV_DF["safe_bounds"]],
-        delta_us_inv=KT_DELTA_US_INV,
-        initial_asymmetry=INITIAL_ASYMMETRY,
-        duration=DURATION,
-        muon_lifetime_us=MUON_LIFETIME_US,
-        counts_per_frame=COUNTS_PER_GOOD_FRAME,
-        edge_rate_fraction=EDGE_RATE_FRACTION,
-        good_frames_per_second=GOOD_FRAMES_PER_SECOND,
-        n_time_bins=N_TIME_BINS,
-        max_time_us=MAX_TIME_US,
-        rng=np.random.default_rng(RANDOM_SEED),
-    )
 
 
 def make_plan():
@@ -219,19 +272,15 @@ def make_plan():
     import bluesky.plan_stubs as bps
 
     rows = list(PV_DF.itertuples(index=False))
+    beamline = (
+        _build_synthetic_beamline()
+        if (USE_SYNTHETIC_MOTORS or USE_SYNTHETIC_DATA)
+        else None
+    )
+
     if USE_SYNTHETIC_MOTORS:
-        motors = [
-            SyntheticMotor(
-                name=row.name,
-                setpoint_pv=row.setpoint_pv,
-                readback_pv=row.readback_pv,
-                safe_bounds=tuple(row.safe_bounds),
-                initial_value=float(row.initial_guess),
-                readback_tolerance=float(row.tolerance),
-                timeout=MOVE_TIMEOUT_SECONDS,
-            ).build()
-            for row in rows
-        ]
+        assert beamline is not None
+        motors = beamline.build_motors()
     else:
         if any(not row.setpoint_pv or not row.readback_pv for row in rows):
             raise ValueError("Live mode requires setpoint and readback PVs for every PV_DF row")
@@ -249,7 +298,7 @@ def make_plan():
 
     recorder = BenchmarkRecorder() if benchmark_acq else None
     if USE_SYNTHETIC_DATA:
-        acquire_full = make_synthetic_acquire(_full_simulator())
+        acquire_full = make_synthetic_acquire(_full_simulator(beamline))
         dae = None
     else:
         dae = make_live_dae(
@@ -265,8 +314,8 @@ def make_plan():
 
     stages = []
     for stage_number, (group, accuracy) in enumerate(STEER_ORDER_ACCURACIES):
-        group_rows = [row for row in rows if row.type == group]
-        indices = [index for index, row in enumerate(rows) if row.type == group]
+        group_rows = [row for row in rows if row.group == group]
+        indices = [index for index, row in enumerate(rows) if row.group == group]
         metrics = {row.metric for row in group_rows}
         if len(metrics) != 1:
             raise ValueError(f"All {group!r} PVs must use the same metric")
@@ -360,7 +409,7 @@ def make_plan():
                         extract_metrics=metric,
                         accuracy=accuracy,
                         initial_coordinates=initial_points,
-                        initial_repeats=2,
+                        initial_repeats=INITIAL_REPEATS,
                         max_measurements=min(MAX_MEASUREMENTS, remaining),
                         max_acquisitions=(
                             remaining if dae is not None and PERIOD_PER_POINT else None
