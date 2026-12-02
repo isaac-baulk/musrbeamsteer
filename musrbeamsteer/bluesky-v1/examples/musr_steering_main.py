@@ -11,6 +11,7 @@ or live data can be tested with synthetic motors.
 """
 from __future__ import annotations
 
+from collections.abc import Iterable, Sequence
 from functools import partial
 import numpy as np
 import pandas as pd
@@ -18,7 +19,7 @@ import pandas as pd
 from blueskysteercore.acquisition import make_live_ibex_dae_acquire, make_synthetic_acquire
 from blueskysteercore.benchmarking import BenchmarkRecorder
 from blueskysteercore.bluesky_integration import minimize_plan
-from blueskysteercore.gp_kg_minimizer import gaussian_initial_coordinates, default_initial_coordinates
+from blueskysteercore.gp_kg_minimizer import gaussian_initial_coordinates
 from blueskysteercore.isis_dae import AcquisitionDuration, make_live_dae
 from blueskysteercore.live_monitor import live_metric_monitor
 from blueskysteercore.musr_metrics import (
@@ -52,15 +53,15 @@ PV_DF = pd.DataFrame(
         "minimum_step_size", "precision", "metric",
     ],
     data=[
-        ["musr_steering_1", "steering", "1", "IN:MUSR:KEPCO_04:CURRENT:SP", "IN:MUSR:KEPCO_04:CURRENT", 0.01, 0.0, (-0.5, 0.5), 1.0, 0.01, 3, "asym_diff_count_rate"],
-        ["musr_steering_2", "steering", "1", "IN:MUSR:KEPCO_05:CURRENT:SP", "IN:MUSR:KEPCO_05:CURRENT", 0.01, 0.0, (-1.5, 1.5), 1.0, 0.01, 3, "asym_diff_count_rate"],
-        ["musr_focusing_1", "focusing", "2", "IN:MUONFE:GENESYS_03:1:CURR:SP", "IN:MUONFE:GENESYS_03:1:CURR", 0.01, 0.0, (-2.0, 2.0), 1.0, 0.01, 3, "asym_diff_count_rate"],
-        ["musr_focusing_2", "focusing", "2", "IN:MUONFE:GENESYS_03:2:CURR:SP", "IN:MUONFE:GENESYS_03:2:CURR", 0.01, 0.0, (-2.0, 2.0), 1.0, 0.01, 3, "asym_diff_count_rate"],
-        ["musr_slits", "collimation", "3", "IN:MUSR:MUONJAWS_01:POSN:SP", "IN:MUSR:MUONJAWS_01:POSN", 0.01, 6.0, (2.0, 20.0), 1.0, 0.01, 3, "asym_diff_count_rate"],
+        ["musr_steering_1", "steering", [1, 3], "IN:MUSR:KEPCO_04:CURRENT:SP", "IN:MUSR:KEPCO_04:CURRENT", 0.01, 0.0, (-0.5, 0.5), 1.0, 0.01, 3, "asym_diff_count_rate"],
+        ["musr_steering_2", "steering", [1, 3], "IN:MUSR:KEPCO_05:CURRENT:SP", "IN:MUSR:KEPCO_05:CURRENT", 0.01, 0.0, (-1.5, 1.5), 1.0, 0.01, 3, "asym_diff_count_rate"],
+        ["musr_focusing_1", "focusing", [2], "IN:MUONFE:GENESYS_03:1:CURR:SP", "IN:MUONFE:GENESYS_03:1:CURR", 0.01, 0.0, (-2.0, 2.0), 1.0, 0.01, 3, "asym_diff_count_rate"],
+        ["musr_focusing_2", "focusing", [2], "IN:MUONFE:GENESYS_03:2:CURR:SP", "IN:MUONFE:GENESYS_03:2:CURR", 0.01, 0.0, (-2.0, 2.0), 1.0, 0.01, 3, "asym_diff_count_rate"],
+        ["musr_slits", "collimation", [3], "IN:MUSR:MUONJAWS_01:POSN:SP", "IN:MUSR:MUONJAWS_01:POSN", 0.01, 6.0, (2.0, 20.0), 1.0, 0.01, 3, "asym_diff_count_rate"],
     ],
 )
 
-# Ordered optimisation stages. Repeated groups are intentional.
+# Ordered optimisation stages. Selectors can be group values or PV types.
 
 STEER_ORDER_ACCURACIES = (
     ("1", 0.01),
@@ -228,6 +229,29 @@ def _metric_for_group(metric_name: str):
     raise ValueError(f"Unsupported metric {metric_name!r}")
 
 
+def _stage_indices_for_selector(
+    groups: Sequence[object],
+    types: Sequence[str],
+    selector: str | int,
+) -> list[int]:
+    group_indices = [
+        index
+        for index, row_groups in enumerate(groups)
+        if any(
+            str(group_id) == str(selector)
+            for group_id in (
+                row_groups
+                if isinstance(row_groups, Iterable)
+                and not isinstance(row_groups, (str, bytes))
+                else (row_groups,)
+            )
+        )
+    ]
+    if group_indices:
+        return group_indices
+    return [index for index, pv_type in enumerate(types) if pv_type == selector]
+
+
 def _validate_pv_configuration() -> None:
     required = {
         "name", "type", "group", "setpoint_pv", "readback_pv", "tolerance",
@@ -257,21 +281,26 @@ def _validate_pv_configuration() -> None:
             raise ValueError(f"Invalid timing/tolerance for {row.name!r}")
         if not isinstance(row.precision, (int, np.integer)) or row.precision < 0:
             raise ValueError(f"Invalid precision for {row.name!r}")
-    known_groups = set(PV_DF["group"])
-    for group, accuracy in STEER_ORDER_ACCURACIES:
-        if group not in known_groups:
-            raise ValueError(f"Optimisation group {group!r} has no PV_DF rows")
+    groups = PV_DF["group"].tolist()
+    types = PV_DF["type"].tolist()
+    for selector, accuracy in STEER_ORDER_ACCURACIES:
+        if not _stage_indices_for_selector(groups, types, selector):
+            raise ValueError(
+                f"Optimisation selector {selector!r} matches no PV_DF group or type"
+            )
         if not np.isfinite(accuracy) or accuracy <= 0:
-            raise ValueError(f"Invalid accuracy for {group!r}")
+            raise ValueError(f"Invalid accuracy for {selector!r}")
 
 
 def make_plan():
-    """Return sequential optimisation plans for the configured PV groups."""
+    """Return sequential optimisation plans for configured stage selectors."""
     _validate_pv_configuration()
     from ophyd_async.plan_stubs import ensure_connected
     import bluesky.plan_stubs as bps
 
     rows = list(PV_DF.itertuples(index=False))
+    row_groups = [row.group for row in rows]
+    row_types = [row.type for row in rows]
     beamline = (
         _build_synthetic_beamline()
         if (USE_SYNTHETIC_MOTORS or USE_SYNTHETIC_DATA)
@@ -313,15 +342,17 @@ def make_plan():
         )
 
     stages = []
-    for stage_number, (group, accuracy) in enumerate(STEER_ORDER_ACCURACIES):
-        group_rows = [row for row in rows if row.group == group]
-        indices = [index for index, row in enumerate(rows) if row.group == group]
-        metrics = {row.metric for row in group_rows}
+    for stage_number, (selector, accuracy) in enumerate(STEER_ORDER_ACCURACIES):
+        indices = _stage_indices_for_selector(row_groups, row_types, selector)
+        stage_rows = [rows[index] for index in indices]
+        metrics = {row.metric for row in stage_rows}
         if len(metrics) != 1:
-            raise ValueError(f"All {group!r} PVs must use the same metric")
-        bounds = [tuple(row.safe_bounds) for row in group_rows]
+            raise ValueError(
+                f"All PVs selected by {selector!r} must use the same metric"
+            )
+        bounds = [tuple(row.safe_bounds) for row in stage_rows]
         metric = _metric_for_group(metrics.pop())
-        if len(group_rows) > 1 and (PLOT_LIVE or PLOT_IMAGE_PATH is not None):
+        if len(stage_rows) > 1 and (PLOT_LIVE or PLOT_IMAGE_PATH is not None):
             metric = live_metric_monitor(
                 bounds=bounds,
                 axes=PLOT_AXES,
@@ -335,12 +366,12 @@ def make_plan():
                 show=PLOT_LIVE,
                 save_path=PLOT_IMAGE_PATH,
             )(metric)
-            metric.set_axis_labels([row.name for row in group_rows])
+            metric.set_axis_labels([row.name for row in stage_rows])
         stages.append((
-            stage_number, group, accuracy, indices, bounds, metric,
-            [row.minimum_step_size for row in group_rows],
-            [row.precision for row in group_rows],
-            max(row.settle_seconds for row in group_rows),
+            stage_number, selector, accuracy, indices, bounds, metric,
+            [row.minimum_step_size for row in stage_rows],
+            [row.precision for row in stage_rows],
+            max(row.settle_seconds for row in stage_rows),
         ))
 
     # Matplotlib GUI objects must be created before the RunEngine starts.
@@ -355,6 +386,25 @@ def make_plan():
 
     def plan():
         yield from ensure_connected(*connected_devices, timeout=90)
+
+        # Fully open collimation slits before reading starting positions or steering
+        slit_moves = [
+            item
+            for row, motor in zip(rows, motors)
+            if row.type == "collimation"
+            for item in (motor, float(row.safe_bounds[1]))
+        ]
+        
+        if slit_moves:
+            print("Opening collimation slits to upper bound before steering...")
+            yield from bps.mv(*slit_moves)
+            slit_settle = max(
+                (row.settle_seconds for row in rows if row.type == "collimation"),
+                default=0.0,
+            )
+            if slit_settle:
+                yield from bps.sleep(slit_settle)
+
         if dae is not None and PERIOD_PER_POINT:
             yield from bps.stage(dae)
         full_position = np.empty(len(motors), dtype=float)
@@ -363,20 +413,17 @@ def make_plan():
         total_measurements = 0
         try:
             for (
-                stage_number, group, accuracy, indices, bounds, metric,
+                stage_number, selector, accuracy, indices, bounds, metric,
                 minimum_steps, precisions, settle_seconds,
             ) in stages:
-                if len(indices) == 1:
-                    initial_points = default_initial_coordinates(bounds)
-                else:
-                    initial_points = gaussian_initial_coordinates(
-                        bounds,
-                        full_position[indices].tolist(),
-                        n_points=2 * len(indices) + 1,
-                        edge_margin_fraction=INITIAL_EDGE_MARGIN_FRACTION,
-                        precisions=precisions,
-                        random_state=RANDOM_SEED + stage_number,
-                    )
+                initial_points = gaussian_initial_coordinates(
+                    bounds,
+                    [rows[index].initial_guess for index in indices],
+                    n_points=2 * len(indices) + 1,
+                    edge_margin_fraction=INITIAL_EDGE_MARGIN_FRACTION,
+                    precisions=precisions,
+                    random_state=RANDOM_SEED + stage_number,
+                )
                 required_initial = 2 * len(indices) + 2
                 remaining = (
                     MAX_PERIODS - total_measurements
@@ -385,7 +432,7 @@ def make_plan():
                 )
                 if remaining < required_initial:
                     raise ValueError(
-                        f"Not enough acquisition capacity for {group!r}: "
+                        f"Not enough acquisition capacity for {selector!r}: "
                         f"need {required_initial}, have {remaining}"
                     )
 
@@ -394,7 +441,7 @@ def make_plan():
                     return (yield from acquire_full(full_position.copy()))
 
                 print(f"==============================Stage {stage_number + 1}/{len(stages)}==============================")
-                print(f"NOW OPTIMISING {group} with accuracy {accuracy:.3g}")
+                print(f"NOW OPTIMISING {selector} with accuracy {accuracy:.3g}")
                 print(f"Moving motors {[motors[index].name for index in indices]}")
 
                 if len(indices) == 1:

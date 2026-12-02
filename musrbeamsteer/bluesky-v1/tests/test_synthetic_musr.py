@@ -367,7 +367,7 @@ def test_example_requires_real_musr_pvs_and_safe_bounds(monkeypatch):
         example.make_plan()
 
 
-def test_example_optimisation_stage_uses_group_not_type(monkeypatch):
+def test_example_optimisation_stage_accepts_group_selector(monkeypatch):
     from examples import musr_steering_main as example
 
     pvs = example.PV_DF.copy()
@@ -379,3 +379,26 @@ def test_example_optimisation_stage_uses_group_not_type(monkeypatch):
 
     plan = example.make_plan()
     plan.close()
+
+
+def test_example_validation_accepts_type_selector(monkeypatch):
+    from examples import musr_steering_main as example
+
+    pvs = example.PV_DF.copy()
+    pvs["metric"] = "asym_diff_count_rate"
+    monkeypatch.setattr(example, "PV_DF", pvs)
+    monkeypatch.setattr(example, "STEER_ORDER_ACCURACIES", (("steering", 0.001),))
+    example._validate_pv_configuration()
+
+
+def test_stage_selector_matches_group_or_type():
+    from examples import musr_steering_main as example
+
+    groups = [[1, 3], [1, 3], [2], [3]]
+    types = ["steering", "steering", "focusing", "collimation"]
+
+    assert example._stage_indices_for_selector(groups, types, "1") == [0, 1]
+    assert example._stage_indices_for_selector(groups, types, "3") == [0, 1, 3]
+    assert example._stage_indices_for_selector(groups, types, "focusing") == [2]
+    assert example._stage_indices_for_selector(groups, types, "missing") == []
+    example._validate_pv_configuration()
