@@ -441,6 +441,7 @@ def gaussian_initial_coordinates(
     precisions: Sequence[int] | None = None,
     random_state: int = 12345,
     max_attempts_per_point: int = 4096,
+    include_initial_guess: bool = False,
 ) -> list[np.ndarray]:
     """Draw a reproducible interior initial design around an operator guess.
 
@@ -458,7 +459,11 @@ def gaussian_initial_coordinates(
     By default, draw 1 + 2 * N distinct N-dimensional points. All points,
     including the first (which the optimiser repeats to estimate noise), are
     Gaussian samples. Precision quantisation must not move a point into the
-    excluded margin, and repeated rounded points are rejected.
+    excluded margin, and repeated rounded points are rejected. If
+    ``include_initial_guess`` is true, the rounded guess is the first point;
+    it may be outside the initial-design edge margin, but must remain within
+    the configured bounds. Remaining samples are drawn around the guess or,
+    when it lies outside the margin, the nearest interior point.
     """
     b = _validate_bounds(bounds)
     guess = _validate_coordinate(initial_guess, b)
@@ -475,19 +480,45 @@ def gaussian_initial_coordinates(
     span = b[:, 1] - b[:, 0]
     lower_interior = b[:, 0] + edge_margin_fraction * span
     upper_interior = b[:, 1] - edge_margin_fraction * span
-    if np.any(guess <= lower_interior) or np.any(guess >= upper_interior):
+    guess_is_interior = np.all(
+        (guess > lower_interior) & (guess < upper_interior)
+    )
+    if not include_initial_guess and not guess_is_interior:
         raise ValueError(
             "initial_guess must lie strictly inside the initial-design "
             f"{100 * edge_margin_fraction:g}% edge margin: "
             f"{list(zip(lower_interior, upper_interior))}"
         )
-    sigma = np.minimum(guess - b[:, 0], b[:, 1] - guess) / 3.0
+    sampling_center = guess.copy()
+    if include_initial_guess and not guess_is_interior:
+        grid_steps = np.where(
+            digits >= 0,
+            np.power(10.0, -np.maximum(digits, 0)),
+            0.0,
+        )
+        inset = np.maximum(grid_steps, span * 1e-12)
+        sampling_lower = lower_interior + inset
+        sampling_upper = upper_interior - inset
+        if np.any(sampling_lower >= sampling_upper):
+            raise ValueError(
+                "No representable initial samples fit inside the edge margin; "
+                "reduce the margin or precision, or widen the approved bounds."
+            )
+        sampling_center = np.clip(guess, sampling_lower, sampling_upper)
+    sigma = np.minimum(
+        sampling_center - b[:, 0],
+        b[:, 1] - sampling_center,
+    ) / 3.0
     rng = np.random.default_rng(random_state)
     points: list[np.ndarray] = []
     seen: set[tuple[float, ...]] = set()
-    for _ in range(int(n_points)):
+    if include_initial_guess:
+        first = _round_coordinate(guess, digits, b)
+        points.append(first)
+        seen.add(tuple(float(v) for v in first))
+    for _ in range(int(n_points) - len(points)):
         for attempt in range(max_attempts_per_point):
-            proposed = rng.normal(loc=guess, scale=sigma)
+            proposed = rng.normal(loc=sampling_center, scale=sigma)
             if np.any(proposed <= lower_interior) or np.any(proposed >= upper_interior):
                 continue
             rounded = _round_coordinate(proposed, digits, b)

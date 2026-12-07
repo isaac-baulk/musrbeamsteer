@@ -47,6 +47,98 @@ def test_reproducible_gaussian_design_avoids_boundary_and_quantises():
     assert all(np.allclose(x * 1000, np.round(x * 1000)) for x in points)
 
 
+def test_warm_start_is_first_point_and_may_be_at_safe_bound():
+    points = gaussian_initial_coordinates(
+        BOUNDS, [0.5, 0.0], edge_margin_fraction=.02,
+        precisions=[3, 3], random_state=2026, include_initial_guess=True,
+    )
+    assert np.array_equal(points[0], [0.5, 0.0])
+    assert len({tuple(point) for point in points}) == len(points)
+    assert all(-.48 < point[0] < .48 and -1.44 < point[1] < 1.44
+               for point in points[1:])
+
+
+def test_steering_stage_uses_safe_center_and_shoulder_grid():
+    points = example._initial_coordinates_for_stage(
+        ["musr_steering_1", "musr_steering_2"],
+        BOUNDS,
+        [0.0, 0.0],
+        [3, 3],
+        random_state=2026,
+        use_steering_grid=True,
+    )
+    expected = {
+        (x, y)
+        for x in (-0.4, 0.0, 0.4)
+        for y in (-0.4, 0.0, 0.4)
+    }
+    assert len(points) == 9
+    assert np.array_equal(points[0], [0.0, 0.0])
+    assert {tuple(point) for point in points} == expected
+    assert all(
+        -0.4 <= point[0] <= 0.4 and -1.2 <= point[1] <= 1.2
+        for point in points
+    )
+
+
+def test_steering_grid_retains_warm_start_near_safe_bound():
+    points = example._initial_coordinates_for_stage(
+        ["musr_steering_1", "musr_steering_2"],
+        BOUNDS,
+        [0.45, 0.0],
+        [3, 3],
+        random_state=2026,
+        use_steering_grid=True,
+    )
+    assert np.array_equal(points[0], [0.45, 0.0])
+    assert len(points) == 10
+    assert all(
+        -0.4 <= point[0] <= 0.4 and -1.2 <= point[1] <= 1.2
+        for point in points[1:]
+    )
+
+
+def test_steering_grid_shortens_shoulder_at_initial_margin():
+    points = example._initial_coordinates_for_stage(
+        ["musr_steering_1", "musr_steering_2"],
+        BOUNDS,
+        [0.35, 0.0],
+        [3, 3],
+        random_state=2026,
+        use_steering_grid=True,
+    )
+    x_levels = sorted({point[0] for point in points})
+    assert len(points) == 9
+    assert x_levels == [-0.05, 0.35, 0.4]
+    assert np.array_equal(points[0], [0.35, 0.0])
+
+
+def test_other_stages_keep_gaussian_initial_design():
+    points = example._initial_coordinates_for_stage(
+        ["musr_focusing_1", "musr_focusing_2"],
+        BOUNDS,
+        [0.1, -0.3],
+        [3, 3],
+        random_state=2026,
+        use_steering_grid=False,
+    )
+    assert len(points) == 5
+    assert np.array_equal(points[0], [0.1, -0.3])
+
+
+def test_repeated_steering_stage_uses_gaussian_design():
+    points = example._initial_coordinates_for_stage(
+        ["musr_steering_1", "musr_steering_2"],
+        BOUNDS,
+        [0.1, -0.3],
+        [3, 3],
+        random_state=2026,
+        use_steering_grid=False,
+    )
+    assert len(points) == 5
+    assert np.array_equal(points[0], [0.1, -0.3])
+
+
 def test_n_dimensional_samples_follow_nearest_edge_over_three():
     # Non-symmetric guess means each axis has a distinct standard deviation.
     bounds = [(0., 6.), (-3., 7.), (-2., 2.)]

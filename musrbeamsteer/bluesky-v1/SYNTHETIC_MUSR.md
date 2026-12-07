@@ -21,11 +21,11 @@ now contains the values supplied for the MUSR steering test:
 USE_SYNTHETIC_DATA = True
 USE_SYNTHETIC_MOTORS = True
 PV_DF = ...  # one row per motor: PVs, bounds, tolerances and metric
-STEER_ORDER_ACCURACIES = (
-    ("steering", 0.1),
-    ("focusing", 0.001),
-    ("steering", 0.001),
-    ("collimation", 0.001),
+OPTIMISATION_STAGES = (
+    ("steering", 2.0),  # stopping threshold = 2 x measured noise
+    ("focusing", 1.0),
+    ("steering", 1.0),
+    ("collimation", 1.0),
 )
 MOVE_TIMEOUT_SECONDS = 30.0
 
@@ -35,7 +35,7 @@ CURVATURE = [3.0, 3.0, 1.0, 1.0, 0.001]
 METRIC_TIME_WINDOW_NS = (0.0, 30000.0)
 METRIC_REBIN = 1  # native 16 ns bins (8 would be 128 ns)
 MAX_MEASUREMENTS = 50
-INITIAL_REPEATS = 2
+INITIAL_REPEATS = 3
 VERBOSE = 2
 MINIMUM_ESTIMATE_POINTS = 1024
 ```
@@ -60,33 +60,59 @@ fix missing DLLs or gateway permissions.
 
 ### Gaussian initial design for each PV group
 
-Each optimisation stage takes its initial point from the current readbacks
-and generates `2*n + 1` Gaussian coordinates. With `initial_repeats=2`,
-this produces exactly `2*n + 2` initial measurements for that group.
+Before acquisition, the plan moves every motor to its configured
+`PV_DF["initial_position"]`, moving collimation first so the slits can be
+fully open while the other motors are positioned. This is the physical
+startup setting and may intentionally differ from the search center; in this
+example the slit starts open at 12 while its `initial_guess` is 6.
 
-The initial point is the current position of the motors in that group. The
-group's `PV_DF["initial_guess"]` values provide the synthetic starting
-positions. The guess is the *mean* of the Gaussian, not the synthetic truth
-(`CENTER`), and **it is not necessarily one of the acquired points**.
-For dimension i:
+For each motor, its first optimisation stage uses `PV_DF["initial_guess"]`
+rather than an arbitrary pre-run readback as the initial-design centre. If a
+motor is optimised again in a later stage, that stage starts from its previous
+best measured position. Steering stages use a 3x3 center-and-shoulder grid
+for their first pass only; repeated steering stages use Gaussian samples
+around the previous best measured point. The configured
+`STEERING_INITIAL_DESIGN_OFFSETS` are per-motor PV-unit distances; the example
+uses 0.4 for each steering current (about 4 mm with the synthetic
+10 mm/current scale). Calibrate these offsets to the measured steering
+response before using live motors. The grid stays inside the configured
+initial-design edge margin. The exact warm-start is included first and
+repeated for noise estimation. If it lies outside the margin, the grid is
+shifted into the safe interior; if only one shoulder would cross the margin,
+that shoulder is shortened. Other stages retain the Gaussian initial design.
+Each stage fits a fresh GP;
+observations from earlier stages are not reused. Only motors in the active
+stage are moved during optimisation; all others stay at their startup or
+latest measured positions.
+
+`PV_DF["initial_guess"]` is the optimizer's design center, not the synthetic
+truth (`CENTER`). For Gaussian-design stages, dimension i uses:
 
 ```
 sigma_i = min(guess[i] - bounds[i][0],
               bounds[i][1] - guess[i]) / 3
 ```
 
-`gaussian_initial_coordinates` samples **1 + 2N distinct N-dimensional
-points** by default. The first point is acquired twice for estimating noise,
-giving `2*n + 2` initial measurements for a group with n motors. Samples
-outside the strict interior are **rejected, not clipped**. The default
-`INITIAL_EDGE_MARGIN_FRACTION = 0.02` excludes 2% of the entire width on
-each side; precision rounding is checked against this margin too.
-`RANDOM_SEED` makes the design repeatable.
+Gaussian stages use `gaussian_initial_coordinates`, which returns **1 + 2N
+distinct N-dimensional points**. The first steering pass normally contains
+nine grid points; a warm-start outside its interior may add one more. With
+`INITIAL_REPEATS = 3`, that is 11 or 12 measurements. A repeated two-motor
+steering pass instead uses five Gaussian points (seven measurements including
+the repeats). `INITIAL_EDGE_MARGIN_FRACTION` keeps design points away from
+approved motor bounds, and precision rounding is checked against that margin.
+`RANDOM_SEED` makes Gaussian designs repeatable.
 
-**Only initial sampling uses this Gaussian and 2% margin.** Subsequent
-Knowledge-Gradient proposals and warning-triggered random exploration can
-reach either boundary within `SAFE_BOUNDS`, so those bounds must themselves
-be safe. Use narrower hardware-approved bounds if the edge cannot be visited.
+The example derives each stage's KG stopping accuracy from the single-
+measurement noise estimated from those initial repeats. The stage's configured
+noise multiplier scales that estimate: larger values stop earlier, while
+smaller values request a tighter KG threshold and may require more
+measurements.
+
+**Only initial sampling uses this Gaussian and configured edge margin.**
+Subsequent Knowledge-Gradient proposals and warning-triggered random
+exploration can reach either boundary within `SAFE_BOUNDS`, so those bounds
+must themselves be safe. Use narrower hardware-approved bounds if the edge
+cannot be visited.
 
 The `make_simulator()` factory freezes the synthetic settings using
 `functools.partial(generate_synthetic_musr_data, center=..., curvature=...,

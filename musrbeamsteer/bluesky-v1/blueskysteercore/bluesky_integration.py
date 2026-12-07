@@ -36,6 +36,7 @@ def minimize_plan(
     extract_metrics: Callable[..., Sequence[float]],
     *,
     accuracy: float = 0.0001,
+    accuracy_noise_multiplier: float | None = None,
     initial_coordinates: Iterable[Sequence[float]] | None = None,
     initial_repeats: int = 2,
     max_measurements: int = 30,
@@ -67,6 +68,9 @@ def minimize_plan(
     once fitting is warning-free. ``max_measurements`` is a hard limit.
     ``max_acquisitions`` optionally rejects a measurement budget larger than
     the capacity of the acquisition backend before any device is moved.
+    If ``accuracy_noise_multiplier`` is set, it overrides ``accuracy`` with
+    that multiplier times the measured single-acquisition noise standard
+    deviation, estimated from the repeated first initial coordinate.
     If the final GP still warns, the best measured point is returned.
     On exceptions the starting motor values are restored when possible.
     ``verbose`` controls progress reporting: 0 = quiet, 1 = measurements,
@@ -89,8 +93,18 @@ def minimize_plan(
     if callable(set_axis_labels):
         set_axis_labels([str(getattr(motor, "name", f"Axis {i + 1}"))
                          for i, motor in enumerate(motors)])
-    if accuracy <= 0 or initial_repeats < 2 or max_measurements < 2:
-        raise ValueError("accuracy > 0, initial_repeats >= 2 and max_measurements >= 2 required")
+    if accuracy_noise_multiplier is None:
+        invalid_accuracy = not math.isfinite(accuracy) or accuracy <= 0
+    else:
+        invalid_accuracy = (
+            not math.isfinite(accuracy_noise_multiplier)
+            or accuracy_noise_multiplier <= 0
+        )
+    if invalid_accuracy or initial_repeats < 2 or max_measurements < 2:
+        raise ValueError(
+            "accuracy or accuracy_noise_multiplier must be finite and > 0, "
+            "initial_repeats >= 2 and max_measurements >= 2 required"
+        )
     if max_acquisitions is not None:
         if (
             isinstance(max_acquisitions, bool)
@@ -122,6 +136,7 @@ def minimize_plan(
     observations: list[Observation] = []
     converged = False
     kg = float("nan")
+    accuracy_threshold = accuracy
     random_explorations = 0
     gp_warnings: list[str] = []
     original = []
@@ -192,7 +207,21 @@ def minimize_plan(
                 break
 
         recalculate(first_set=True)
-        estimate_noise_variance(observations)
+        initial_noise_std = math.sqrt(estimate_noise_variance(observations))
+        if accuracy_noise_multiplier is not None:
+            accuracy_threshold = accuracy_noise_multiplier * initial_noise_std
+            if not math.isfinite(accuracy_threshold) or accuracy_threshold <= 0:
+                raise ValueError(
+                    "Noise-derived accuracy must be finite and > 0; "
+                    "check the initial repeated measurements."
+                )
+            if verbose:
+                print(
+                    "Noise-derived accuracy: "
+                    f"{accuracy_threshold:.6g} "
+                    f"(noise_sigma={initial_noise_std:.6g} x "
+                    f"{accuracy_noise_multiplier:.6g})"
+                )
 
         while len(observations) < max_measurements:
             try:
@@ -211,7 +240,7 @@ def minimize_plan(
 
             # Check the final model before declaring convergence: a different
             # GP fit seed can reveal warnings even when the KG fit was clean.
-            if not proposal.random_exploration and proposal.kg < accuracy:
+            if not proposal.random_exploration and proposal.kg < accuracy_threshold:
                 _, _, fit_ok, fit_warnings = _model_minimum_or_best_measurement(
                     observations, b, random_state=random_state + 99999,
                 )
@@ -265,7 +294,7 @@ def minimize_plan(
         if result.converged:
             print(
                 f"Required accuracy reached: optimum found "
-                f"(KG={result.kg:.6g} < accuracy={accuracy:.6g})."
+                f"(KG={result.kg:.6g} < accuracy={accuracy_threshold:.6g})."
             )
         if final_position == "model":
             yield from move_to(model_position)

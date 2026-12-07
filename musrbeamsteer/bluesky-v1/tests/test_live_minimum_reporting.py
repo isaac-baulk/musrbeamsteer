@@ -76,6 +76,27 @@ def test_bluesky_reports_best_and_model_after_every_sequential_measurement(monke
     assert motor.value == pytest.approx(float(positions[-1][0]))
 
 
+def test_noise_multiplier_derives_accuracy_from_initial_repeats(monkeypatch, capsys):
+    install_fake_bluesky(monkeypatch)
+    set_simple_gp(monkeypatch)
+    monkeypatch.setattr(
+        gp, "gp_kg_next_coordinate",
+        lambda *args, **kwargs: (np.array([0.33]), 0.002, 0.03),
+    )
+    positions = []
+    result = consume(integration.minimize_plan(
+        [FakeMotor(0.0)], [(-1.0, 1.0)], fake_acquire(positions), objective_records,
+        initial_coordinates=[(0.0,), (0.5,)], initial_repeats=2,
+        max_measurements=5, accuracy_noise_multiplier=2.0,
+        final_position="last", verbose=1,
+    ))
+    out = capsys.readouterr().out
+    expected_noise = 0.002 / np.sqrt(2.0)
+    assert f"Noise-derived accuracy: {2 * expected_noise:.6g}" in out
+    assert result.n_measurements == len(positions) == 3
+    assert result.converged
+
+
 def test_warned_model_never_reports_untrusted_prediction(monkeypatch, capsys):
     install_fake_bluesky(monkeypatch)
     set_simple_gp(monkeypatch, warned_at=(3,))
