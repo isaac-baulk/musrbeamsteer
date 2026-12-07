@@ -22,7 +22,7 @@ from typing import Any, Literal
 
 import numpy as np
 
-from .isis_dae import (
+from isis_dae import (
     AcquisitionDuration,
     DetectorGrouping,
     DurationUnit,

@@ -1,35 +1,31 @@
 """MUSR multi-stage beamline optimisation, with no muon beam / no DAE required.
 
-Edit the CONFIGURATION section, especially the actual MUSR magnet/slit EPICS
-setpoint/readback PVs, readback tolerances and approved current bounds.
-The old ARGUS magnet PV definitions MUST NOT be reused here.
-
-``USE_SYNTHETIC_DATA=True``: use simulated data and do not connect to the DAE.
-``USE_SYNTHETIC_MOTORS=True``: use in-memory motors and do not connect to EPICS.
-The switches are independent, so synthetic data can be tested with real motors
-or live data can be tested with synthetic motors.
+Configure via ``SteeringConfig`` (or pass a custom instance from a GUI/script
+to ``make_plan(config)``).
 """
 from __future__ import annotations
 
-from collections.abc import Iterable, Sequence
+from collections.abc import Iterable, Mapping, Sequence
+from dataclasses import dataclass, field
 from functools import partial
+from typing import ClassVar
 import numpy as np
 import pandas as pd
 
-from blueskysteercore.acquisition import make_live_ibex_dae_acquire, make_synthetic_acquire
-from blueskysteercore.benchmarking import BenchmarkRecorder
-from blueskysteercore.bluesky_integration import minimize_plan
-from blueskysteercore.gp_kg_minimizer import gaussian_initial_coordinates
-from blueskysteercore.isis_dae import AcquisitionDuration, make_live_dae
-from blueskysteercore.live_monitor import live_metric_monitor
-from blueskysteercore.musr_metrics import (
+from acquisition import make_live_ibex_dae_acquire, make_synthetic_acquire
+from benchmarking import BenchmarkRecorder
+from bluesky_integration import minimize_plan
+from gp_kg_minimizer import gaussian_initial_coordinates
+from isis_dae import AcquisitionDuration, make_live_dae
+from live_monitor import live_metric_monitor
+from musr_metrics import (
     asym_diff_count_rate_metric,
     asym_squared_count_rate_metric,
     integrated_asymmetry_metric,
     pca_asymmetry_metric,
 )
-from blueskysteercore.positioners import make_setpoint_readback_axis
-from blueskysteercore.synthetic import (
+from positioners import make_setpoint_readback_axis
+from synthetic import (
     SyntheticBeamline,
     SyntheticQuadrupole,
     SyntheticSlits,
@@ -37,112 +33,206 @@ from blueskysteercore.synthetic import (
 )
 
 
-# ========================= CONFIGURATION =========================
-USE_SYNTHETIC_DATA = True  # False: use the LIVE MUSR DAE
-USE_SYNTHETIC_MOTORS = True  # False: use the LIVE MUSR steering magnets
-MAX_PERIODS = 60  # limited by memory card of instrument
-PERIOD_PER_POINT = True  # False: one DAE run per point; True: all points in one DAE run
-benchmark_acq = False  # Enable DAE timing and configuration logging.
+def default_pv_df() -> pd.DataFrame:
+    """Return a fresh copy of the default MUSR PV configuration table."""
+    return pd.DataFrame(
+        columns=list(SteeringConfig.PV_COLUMNS),
+        data=[
+            ["musr_steering_1", "steering", [1, 3], "IN:MUSR:KEPCO_04:CURRENT:SP", "IN:MUSR:KEPCO_04:CURRENT", 0.01, 0.0, 0.0, (-0.5, 0.5), 1.0, 0.01, 3, "asym_diff_count_rate"],
+            ["musr_steering_2", "steering", [1, 3], "IN:MUSR:KEPCO_05:CURRENT:SP", "IN:MUSR:KEPCO_05:CURRENT", 0.01, 0.0, 0.0, (-1.5, 1.5), 1.0, 0.01, 3, "asym_diff_count_rate"],
+            ["musr_focusing_1", "focusing", [2], "IN:MUONFE:GENESYS_03:1:CURR:SP", "IN:MUONFE:GENESYS_03:1:CURR", 0.01, 0.0, 0.0, (-2.0, 2.0), 1.0, 0.01, 3, "asym_diff_count_rate"],
+            ["musr_focusing_2", "focusing", [2], "IN:MUONFE:GENESYS_03:2:CURR:SP", "IN:MUONFE:GENESYS_03:2:CURR", 0.01, 0.0, 0.0, (-2.0, 2.0), 1.0, 0.01, 3, "asym_diff_count_rate"],
+            ["musr_slits", "collimation", [3], "IN:MUSR:MUONJAWS_01:POSN:SP", "IN:MUSR:MUONJAWS_01:POSN", 0.01, 12.0, 6.0, (2.0, 12.0), 1.0, 0.1, 3, "asym_diff_count_rate"],
+        ],
+    )
 
-INSTRUMENT = "MUSR_LONGITUDINAL"  # other options: MUSR_TRANSVERSE, EMU, HIFI
 
-PV_DF = pd.DataFrame(
-    columns=[
+@dataclass
+class MetricConfig:
+    """Live-histogram metric settings."""
+    SUPPORTED_METRICS: ClassVar[tuple[str, ...]] = (
+        "asym_diff_count_rate",
+        "asym_squared_count_rate",
+        "integrated_asymmetry",
+        "pca",
+    )
+    time_window_ns: tuple[float, float] = (0.0, 30000.0)
+    rebin: int = 1
+    alpha: float = 1.0
+    background_asymmetry: float = 0.2
+    min_bin_counts: float = 10.0
+
+
+@dataclass
+class SyntheticConfig:
+    """Synthetic beamline geometry and Kubo--Toyabe simulation settings."""
+    center: list[float] = field(default_factory=lambda: [0.1, -0.3, 0.2, -0.3, 8.0])
+    min_beam_sigma_mm: float = 2.0
+    sample_half_width_mm: float = 5.0
+    aperture_half_width_mm: float | None = None
+    steering_mm_per_unit: float = 10.0
+    quad_defocus_rate: float = 4.0
+
+    kt_delta_us_inv: float = 0.75
+    initial_asymmetry: float = 0.23
+    muon_lifetime_us: float = 2.1969811
+    counts_per_good_frame: float = 1000.0
+    good_frames_per_second: float = 50.0
+    bin_width_ns: float = 16.0
+    max_time_us: float = 32.0
+
+    @property
+    def n_time_bins(self) -> int:
+        return round(self.max_time_us * 1000 / self.bin_width_ns)
+
+
+@dataclass
+class LivePlotConfig:
+    """2D GP-predicted metric and forward/backward asymmetry plot settings."""
+    plot_live: bool = True
+    axes: tuple[int, int] | None = None
+    grid_size: int = 65
+    minimum_points: int = 1024
+    asymmetry_rebin: int = 8
+    asymmetry_time_window_ns: tuple[float, float] = (0.0, 32000.0)
+    image_path: str | None = None
+
+    @property
+    def enabled(self) -> bool:
+        return self.plot_live or self.image_path is not None
+
+
+@dataclass
+class SteeringConfig:
+    """Top-level configuration for MUSR multi-stage beamline optimisation."""
+    PV_COLUMNS: ClassVar[tuple[str, ...]] = (
         "name", "type", "group", "setpoint_pv", "readback_pv", "tolerance",
         "initial_position", "initial_guess", "safe_bounds", "settle_seconds",
         "minimum_step_size", "precision", "metric",
-    ],
-    data=[
-        ["musr_steering_1", "steering", [1, 3], "IN:MUSR:KEPCO_04:CURRENT:SP", "IN:MUSR:KEPCO_04:CURRENT", 0.01, 0.0, 0.0, (-0.5, 0.5), 1.0, 0.01, 3, "asym_diff_count_rate"],
-        ["musr_steering_2", "steering", [1, 3], "IN:MUSR:KEPCO_05:CURRENT:SP", "IN:MUSR:KEPCO_05:CURRENT", 0.01, 0.0, 0.0, (-1.5, 1.5), 1.0, 0.01, 3, "asym_diff_count_rate"],
-        ["musr_focusing_1", "focusing", [2], "IN:MUONFE:GENESYS_03:1:CURR:SP", "IN:MUONFE:GENESYS_03:1:CURR", 0.01, 0.0, 0.0, (-2.0, 2.0), 1.0, 0.01, 3, "asym_diff_count_rate"],
-        ["musr_focusing_2", "focusing", [2], "IN:MUONFE:GENESYS_03:2:CURR:SP", "IN:MUONFE:GENESYS_03:2:CURR", 0.01, 0.0, 0.0, (-2.0, 2.0), 1.0, 0.01, 3, "asym_diff_count_rate"],
-        ["musr_slits", "collimation", [3], "IN:MUSR:MUONJAWS_01:POSN:SP", "IN:MUSR:MUONJAWS_01:POSN", 0.01, 12.0, 6.0, (2.0, 12.0), 1.0, 0.1, 3, "asym_diff_count_rate"]
-    ],
-)# the true range of slits is much further, but we get plateau behaviour above about 12mm
+    )
+    PV_TYPES: ClassVar[tuple[str, ...]] = (
+        "steering",
+        "focusing",
+        "collimation",
+    )
 
-# Ordered optimisation stages: selector and multiplier of measured metric noise.
-# A larger multiplier is a looser stopping threshold for the coarse steering pass.
-OPTIMISATION_STAGES = (
-    ("steering", 1.0),
-    ("focusing", 0.25),
-    ("collimation", 0.25),
-    ("steering", 0.25),
-)
+    use_synthetic_data: bool = True
+    use_synthetic_motors: bool = True
+    max_periods: int = 60
+    period_per_point: bool = True
+    benchmark_acq: bool = False
+    instrument: str = "MUSR_LONGITUDINAL"
+
+    pv_df: pd.DataFrame = field(default_factory=default_pv_df)
+    optimisation_stages: tuple[tuple[str | int, float], ...] = (
+        ("steering", 1.0),
+        ("focusing", 0.25),
+        ("collimation", 0.25),
+        ("steering", 0.25),
+    )
+
+    move_timeout_seconds: float = 30.0
+    initial_edge_margin_fraction: float = 0.10
+    steering_initial_design_offsets: dict[str, float] = field(
+        default_factory=lambda: {
+            "musr_steering_1": 0.4,
+            "musr_steering_2": 0.4,
+        }
+    )
+    duration: AcquisitionDuration = field(
+        default_factory=lambda: AcquisitionDuration.events(1_000_000)
+    )
+
+    max_measurements: int = 50
+    initial_repeats: int = 3
+    verbose: int = 2
+    minimum_estimate_points: int = 1024
+    random_seed: int = 20261023
+
+    metric: MetricConfig = field(default_factory=MetricConfig)
+    synthetic: SyntheticConfig = field(default_factory=SyntheticConfig)
+    live_plot: LivePlotConfig = field(default_factory=LivePlotConfig)
+
+    def validate(self) -> None:
+        """Validate PV table, bounds, offsets, and stage selectors."""
+        required = set(SteeringConfig.PV_COLUMNS)
+
+        if set(self.pv_df.columns) != required:
+            raise ValueError(f"pv_df columns must be exactly {sorted(required)}")
+        if self.pv_df.empty or self.pv_df["name"].duplicated().any():
+            raise ValueError("pv_df must contain unique motor names")
+        if self.use_synthetic_data and len(self.synthetic.center) != len(self.pv_df):
+            raise ValueError("synthetic.center length must match the number of rows in pv_df")
+        if (
+            not np.isfinite(self.initial_edge_margin_fraction)
+            or not 0 <= self.initial_edge_margin_fraction < 0.5
+        ):
+            raise ValueError("initial_edge_margin_fraction must be in [0, 0.5)")
+        if not self.use_synthetic_motors and (
+            self.pv_df["setpoint_pv"].eq("").any() or self.pv_df["readback_pv"].eq("").any()
+        ):
+            raise ValueError("Live mode requires setpoint and readback PVs for every pv_df row")
+
+        for _, row in self.pv_df.iterrows():
+            pv_name = row["name"]
+            try:
+                lower, upper = (float(value) for value in row.safe_bounds)
+            except (TypeError, ValueError):
+                raise ValueError(f"Invalid safe_bounds for {pv_name!r}") from None
+            if not np.isfinite(lower) or not np.isfinite(upper) or lower >= upper:
+                raise ValueError(f"Invalid safe_bounds for {pv_name!r}")
+            try:
+                initial_position = float(row.initial_position)
+            except (TypeError, ValueError):
+                raise ValueError(f"Invalid initial_position for {pv_name!r}") from None
+            if not np.isfinite(initial_position) or not lower <= initial_position <= upper:
+                raise ValueError(f"initial_position outside safe_bounds for {pv_name!r}")
+            if not lower <= row.initial_guess <= upper:
+                raise ValueError(f"initial_guess outside safe_bounds for {pv_name!r}")
+            if row.settle_seconds < 0 or row.tolerance <= 0:
+                raise ValueError(f"Invalid timing/tolerance for {pv_name!r}")
+            if not isinstance(row.precision, (int, np.integer)) or row.precision < 0:
+                raise ValueError(f"Invalid precision for {pv_name!r}")
+            if row.type == "steering":
+                try:
+                    offset = float(self.steering_initial_design_offsets.get(pv_name))
+                except (TypeError, ValueError):
+                    offset = float("nan")
+                interior_half_width = (
+                    (1 - 2 * self.initial_edge_margin_fraction)
+                    * (upper - lower)
+                    / 2
+                )
+                if (
+                    not np.isfinite(offset)
+                    or offset <= 0
+                    or offset > interior_half_width + 1e-12
+                ):
+                    raise ValueError(
+                        f"Invalid steering initial-design offset for {pv_name!r}"
+                    )
+
+        groups = self.pv_df["group"].tolist()
+        types = self.pv_df["type"].tolist()
+        for selector, noise_multiplier in self.optimisation_stages:
+            if not _stage_indices_for_selector(groups, types, selector):
+                raise ValueError(
+                    f"Optimisation selector {selector!r} matches no pv_df group or type"
+                )
+            if not np.isfinite(noise_multiplier) or noise_multiplier <= 0:
+                raise ValueError(f"Invalid noise multiplier for {selector!r}")
 
 
-MOVE_TIMEOUT_SECONDS = 30.0
-
-INITIAL_EDGE_MARGIN_FRACTION = 0.10  # keep initial points 10% from each edge
-# Steering shoulders are in each PV's units; calibrate these for live beam
-# response. 0.4 current is about 4 mm with the synthetic 10 mm/current model.
-STEERING_INITIAL_DESIGN_OFFSETS = {
-    "musr_steering_1": 0.4,
-    "musr_steering_2": 0.4,
-}
-
-# Use the SAME duration for synthetic and real modes.
-# DURATION = AcquisitionDuration.good_frames(500)
-DURATION = AcquisitionDuration.events(1_000_000)
-# DURATION = AcquisitionDuration.seconds(10.0)
-
-# Select the live-histogram metric without changing the optimiser/acquisition.
-METRIC_TIME_WINDOW_NS = (0.0, 30000.0)  # synthetic t0=0; calibrate for live DAE
-METRIC_REBIN = 1  # native 16 ns bins; set 8 for ~128 ns channels
-METRIC_ALPHA = 1.0  # calibrate for real MUSR measurements
-BACKGROUND_ASYMMETRY = 0.2  # calibrate for real MUSR measurements
-MIN_BIN_COUNTS = 10.0
-
-MAX_MEASUREMENTS = 50
-INITIAL_REPEATS = 3
-# 0: quiet, 1: measurements + best measured, 2: also show GP estimate/diagnostics.
-VERBOSE = 2
-MINIMUM_ESTIMATE_POINTS = 1024  # used only when VERBOSE=2 (no motor moves)
-
-#============================== SYNTHETIC CONFIG =============================================
-# Synthetic beamline geometry and true optima (used when USE_SYNTHETIC_DATA=True).
-# These describe the synthetic beam, NOT the user's initial guess.
-CENTER = [0.1, -0.3, 0.2, -0.3, 8.0]  # per-row true steering/focusing centres
-MIN_BEAM_SIGMA_MM = 2.0
-SAMPLE_HALF_WIDTH_MM = 5.0
-APERTURE_HALF_WIDTH_MM = None  # None: count rate governed by musr_slits
-STEERING_MM_PER_UNIT = 10.0  # transverse shift (mm) per steering unit
-QUAD_DEFOCUS_RATE = 4.0  # beam width growth (mm) per quadrupole unit away from focus
-
-# Static zero-field Gaussian Kubo--Toyabe parameters.
-KT_DELTA_US_INV = 0.75  # KT width Delta in microseconds^-1
-INITIAL_ASYMMETRY = 0.23  # same TRUE t=0 asymmetry at ALL coordinates
-MUON_LIFETIME_US = 2.1969811
-COUNTS_PER_GOOD_FRAME = 1000.0  # at 100% beam transmission
-GOOD_FRAMES_PER_SECOND = 50.0  # illustrative for SYNTHETIC seconds/events
-BIN_WIDTH_NS = 16.0
-MAX_TIME_US = 32.0
-N_TIME_BINS = round(MAX_TIME_US * 1000 / BIN_WIDTH_NS)  # 2000 bins, [0, 32 us)
-RANDOM_SEED = 20261023
-# ============================== LIVE PLOT CONFIG =============================================
-
-# Live plots: 2D GP-predicted metric + latest forward/backward asymmetry.
-PLOT_LIVE = True
-PLOT_AXES = None  # default (0, 1); e.g. (1, 2) in a 3D+ scan
-PLOT_GRID_SIZE = 65  # 65 x 65 GP posterior-mean colour map
-PLOT_MINIMUM_POINTS = 1024  # full N-D Sobol search for slice centre
-PLOT_ASYMMETRY_REBIN = 8  # 8 x 16 ns -> 128 ns per plotted point
-PLOT_ASYMMETRY_TIME_WINDOW_NS = (0.0, 32000.0)
-# To save a PNG instead of opening a Qt window: set PLOT_LIVE=False and
-# PLOT_IMAGE_PATH=r"C:\Users\musr\Documents\Isaac\musr_monitor.png".
-PLOT_IMAGE_PATH = None
-# ================================================================
-
-
-def _build_synthetic_beamline() -> SyntheticBeamline:
-    """Build a SyntheticBeamline matching the rows and types in PV_DF."""
+def _build_synthetic_beamline(config: SteeringConfig) -> SyntheticBeamline:
+    """Build a SyntheticBeamline matching the rows and types in config.pv_df."""
+    synth = config.synthetic
     elements = []
     steer_axes = ("x", "y")
     quad_planes = ("x", "y")
     steer_count = 0
     quad_count = 0
 
-    for i, row in enumerate(PV_DF.itertuples(index=False)):
+    for i, row in enumerate(config.pv_df.itertuples(index=False)):
         common = dict(
             name=row.name,
             setpoint_pv=row.setpoint_pv,
@@ -150,15 +240,15 @@ def _build_synthetic_beamline() -> SyntheticBeamline:
             safe_bounds=tuple(row.safe_bounds),
             initial_value=float(row.initial_position),
             readback_tolerance=float(row.tolerance),
-            timeout=MOVE_TIMEOUT_SECONDS,
+            timeout=config.move_timeout_seconds,
         )
         if row.type == "steering":
             elements.append(
                 SyntheticSteering(
                     **common,
                     axis=steer_axes[steer_count % 2],
-                    center=float(CENTER[i]),
-                    mm_per_unit=STEERING_MM_PER_UNIT,
+                    center=float(synth.center[i]),
+                    mm_per_unit=synth.steering_mm_per_unit,
                 )
             )
             steer_count += 1
@@ -167,8 +257,8 @@ def _build_synthetic_beamline() -> SyntheticBeamline:
                 SyntheticQuadrupole(
                     **common,
                     plane=quad_planes[quad_count % 2],
-                    focus_center=float(CENTER[i]),
-                    defocus_rate=QUAD_DEFOCUS_RATE,
+                    focus_center=float(synth.center[i]),
+                    defocus_rate=synth.quad_defocus_rate,
                 )
             )
             quad_count += 1
@@ -179,40 +269,44 @@ def _build_synthetic_beamline() -> SyntheticBeamline:
 
     return SyntheticBeamline(
         elements=tuple(elements),
-        min_beam_sigma=MIN_BEAM_SIGMA_MM,
-        sample_half_width=SAMPLE_HALF_WIDTH_MM,
-        aperture_half_width=APERTURE_HALF_WIDTH_MM,
+        min_beam_sigma=synth.min_beam_sigma_mm,
+        sample_half_width=synth.sample_half_width_mm,
+        aperture_half_width=synth.aperture_half_width_mm,
     )
 
 
-def _full_simulator(beamline: SyntheticBeamline | None = None):
+def _full_simulator(
+    config: SteeringConfig,
+    beamline: SyntheticBeamline | None = None,
+):
     if beamline is None:
-        beamline = _build_synthetic_beamline()
+        beamline = _build_synthetic_beamline(config)
+    synth = config.synthetic
     return partial(
         beamline.simulate,
-        delta_us_inv=KT_DELTA_US_INV,
-        initial_asymmetry=INITIAL_ASYMMETRY,
-        duration=DURATION,
-        muon_lifetime_us=MUON_LIFETIME_US,
-        counts_per_frame=COUNTS_PER_GOOD_FRAME,
-        good_frames_per_second=GOOD_FRAMES_PER_SECOND,
-        n_time_bins=N_TIME_BINS,
-        max_time_us=MAX_TIME_US,
-        rng=np.random.default_rng(RANDOM_SEED),
+        delta_us_inv=synth.kt_delta_us_inv,
+        initial_asymmetry=synth.initial_asymmetry,
+        duration=config.duration,
+        muon_lifetime_us=synth.muon_lifetime_us,
+        counts_per_frame=synth.counts_per_good_frame,
+        good_frames_per_second=synth.good_frames_per_second,
+        n_time_bins=synth.n_time_bins,
+        max_time_us=synth.max_time_us,
+        rng=np.random.default_rng(config.random_seed),
     )
 
 
-def make_simulator():
+def make_simulator(config: SteeringConfig | None = None):
     """Create the full-dimensional synthetic acquisition simulator."""
-    return _full_simulator()
+    return _full_simulator(config or SteeringConfig())
 
 
-def _metric_for_group(metric_name: str):
+def _metric_for_group(metric_name: str, metric_cfg: MetricConfig):
     options = dict(
-        alpha=METRIC_ALPHA,
-        time_window_ns=METRIC_TIME_WINDOW_NS,
-        rebin=METRIC_REBIN,
-        min_bin_counts=MIN_BIN_COUNTS,
+        alpha=metric_cfg.alpha,
+        time_window_ns=metric_cfg.time_window_ns,
+        rebin=metric_cfg.rebin,
+        min_bin_counts=metric_cfg.min_bin_counts,
     )
     if metric_name == "integrated_asymmetry":
         return integrated_asymmetry_metric(**options)
@@ -222,7 +316,7 @@ def _metric_for_group(metric_name: str):
         return asym_squared_count_rate_metric(**options)
     if metric_name == "asym_diff_count_rate":
         return asym_diff_count_rate_metric(
-            **options, background_asym=BACKGROUND_ASYMMETRY
+            **options, background_asym=metric_cfg.background_asymmetry
         )
     raise ValueError(f"Unsupported metric {metric_name!r}")
 
@@ -255,6 +349,7 @@ def _steering_grid_initial_coordinates(
     initial_guess: Sequence[float],
     offsets: Sequence[float],
     precisions: Sequence[int],
+    edge_margin_fraction: float,
 ) -> list[np.ndarray]:
     """Make a safe 3x3 steering design around the warm-start coordinate."""
     bounds_array = np.asarray(bounds, dtype=float)
@@ -276,13 +371,13 @@ def _steering_grid_initial_coordinates(
         or not np.all(
             (bounds_array[:, 0] <= guess) & (guess <= bounds_array[:, 1])
         )
-        or not 0 <= INITIAL_EDGE_MARGIN_FRACTION < 0.5
+        or not 0 <= edge_margin_fraction < 0.5
     ):
         raise ValueError("Invalid bounds, center, offsets, precisions, or edge margin")
 
     spans = bounds_array[:, 1] - bounds_array[:, 0]
-    interior_lower = bounds_array[:, 0] + INITIAL_EDGE_MARGIN_FRACTION * spans
-    interior_upper = bounds_array[:, 1] - INITIAL_EDGE_MARGIN_FRACTION * spans
+    interior_lower = bounds_array[:, 0] + edge_margin_fraction * spans
+    interior_upper = bounds_array[:, 1] - edge_margin_fraction * spans
     interior_width = interior_upper - interior_lower
     if np.any(2 * shoulder_offsets > interior_width + 1e-12):
         raise ValueError("Steering offsets must fit within the initial-design margin")
@@ -361,150 +456,80 @@ def _initial_coordinates_for_stage(
     initial_center: Sequence[float],
     precisions: Sequence[int],
     *,
+    edge_margin_fraction: float,
+    steering_offsets: Mapping[str, float],
     random_state: int,
     use_steering_grid: bool,
 ) -> list[np.ndarray]:
     if use_steering_grid and len(motor_names) == 2 and all(
-        name in STEERING_INITIAL_DESIGN_OFFSETS for name in motor_names
+        name in steering_offsets for name in motor_names
     ):
-        offsets = [STEERING_INITIAL_DESIGN_OFFSETS[name] for name in motor_names]
+        offsets = [steering_offsets[name] for name in motor_names]
         return _steering_grid_initial_coordinates(
-            bounds, initial_center, offsets, precisions
+            bounds, initial_center, offsets, precisions, edge_margin_fraction
         )
     return gaussian_initial_coordinates(
         bounds,
         initial_center,
         n_points=2 * len(motor_names) + 1,
-        edge_margin_fraction=INITIAL_EDGE_MARGIN_FRACTION,
+        edge_margin_fraction=edge_margin_fraction,
         precisions=precisions,
         random_state=random_state,
         include_initial_guess=True,
     )
 
 
-def _validate_pv_configuration() -> None:
-    required = {
-        "name", "type", "group", "setpoint_pv", "readback_pv", "tolerance",
-        "initial_position", "initial_guess", "safe_bounds", "settle_seconds",
-        "minimum_step_size", "precision", "metric",
-    }
-    if set(PV_DF.columns) != required:
-        raise ValueError(f"PV_DF columns must be exactly {sorted(required)}")
-    if PV_DF.empty or PV_DF["name"].duplicated().any():
-        raise ValueError("PV_DF must contain unique motor names")
-    if USE_SYNTHETIC_DATA and len(CENTER) != len(PV_DF):
-        raise ValueError("CENTER length must match the number of rows in PV_DF")
-    if (
-        not np.isfinite(INITIAL_EDGE_MARGIN_FRACTION)
-        or not 0 <= INITIAL_EDGE_MARGIN_FRACTION < 0.5
-    ):
-        raise ValueError("INITIAL_EDGE_MARGIN_FRACTION must be in [0, 0.5)")
-    if not USE_SYNTHETIC_MOTORS and (
-        PV_DF["setpoint_pv"].eq("").any() or PV_DF["readback_pv"].eq("").any()
-    ):
-        raise ValueError("Live mode requires setpoint and readback PVs for every PV_DF row")
-    for _, row in PV_DF.iterrows():
-        try:
-            lower, upper = (float(value) for value in row.safe_bounds)
-        except (TypeError, ValueError):
-            raise ValueError(f"Invalid safe_bounds for {row.name!r}") from None
-        if not np.isfinite(lower) or not np.isfinite(upper) or lower >= upper:
-            raise ValueError(f"Invalid safe_bounds for {row.name!r}")
-        try:
-            initial_position = float(row.initial_position)
-        except (TypeError, ValueError):
-            raise ValueError(f"Invalid initial_position for {row['name']!r}") from None
-        if not np.isfinite(initial_position) or not lower <= initial_position <= upper:
-            raise ValueError(
-                f"initial_position outside safe_bounds for {row['name']!r}"
-            )
-        if not lower <= row.initial_guess <= upper:
-            raise ValueError(f"initial_guess outside safe_bounds for {row.name!r}")
-        if row.settle_seconds < 0 or row.tolerance <= 0:
-            raise ValueError(f"Invalid timing/tolerance for {row.name!r}")
-        if not isinstance(row.precision, (int, np.integer)) or row.precision < 0:
-            raise ValueError(f"Invalid precision for {row.name!r}")
-        if row.type == "steering":
-            try:
-                offset = float(STEERING_INITIAL_DESIGN_OFFSETS.get(row["name"]))
-            except (TypeError, ValueError):
-                offset = float("nan")
-            interior_half_width = (
-                (1 - 2 * INITIAL_EDGE_MARGIN_FRACTION)
-                * (upper - lower)
-                / 2
-            )
-            if (
-                offset is None
-                or not np.isfinite(offset)
-                or offset <= 0
-                or offset > interior_half_width + 1e-12
-            ):
-                raise ValueError(
-                    f"Invalid steering initial-design offset for {row['name']!r}"
-                )
-    groups = PV_DF["group"].tolist()
-    types = PV_DF["type"].tolist()
-    for selector, noise_multiplier in OPTIMISATION_STAGES:
-        if not _stage_indices_for_selector(groups, types, selector):
-            raise ValueError(
-                f"Optimisation selector {selector!r} matches no PV_DF group or type"
-            )
-        if not np.isfinite(noise_multiplier) or noise_multiplier <= 0:
-            raise ValueError(f"Invalid noise multiplier for {selector!r}")
-
-
-def make_plan():
+def make_plan(config: SteeringConfig | None = None):
     """Return sequential optimisation plans for configured stage selectors."""
-    _validate_pv_configuration()
+    cfg = config or SteeringConfig()
+    cfg.validate()
+
     from ophyd_async.plan_stubs import ensure_connected
     import bluesky.plan_stubs as bps
 
-    rows = list(PV_DF.itertuples(index=False))
+    rows = list(cfg.pv_df.itertuples(index=False))
     row_groups = [row.group for row in rows]
     row_types = [row.type for row in rows]
     beamline = (
-        _build_synthetic_beamline()
-        if (USE_SYNTHETIC_MOTORS or USE_SYNTHETIC_DATA)
+        _build_synthetic_beamline(cfg)
+        if (cfg.use_synthetic_motors or cfg.use_synthetic_data)
         else None
     )
 
-    if USE_SYNTHETIC_MOTORS:
+    if cfg.use_synthetic_motors:
         assert beamline is not None
         motors = beamline.build_motors()
     else:
-        if any(not row.setpoint_pv or not row.readback_pv for row in rows):
-            raise ValueError("Live mode requires setpoint and readback PVs for every PV_DF row")
         motors = [
             make_setpoint_readback_axis(
                 name=row.name,
                 setpoint_pv=row.setpoint_pv,
                 readback_pv=row.readback_pv,
                 tolerance=float(row.tolerance),
-                timeout=MOVE_TIMEOUT_SECONDS,
+                timeout=cfg.move_timeout_seconds,
                 limits=tuple(row.safe_bounds),
             )
             for row in rows
         ]
 
-    recorder = BenchmarkRecorder() if benchmark_acq else None
-    if USE_SYNTHETIC_DATA:
-        acquire_full = make_synthetic_acquire(_full_simulator(beamline))
+    recorder = BenchmarkRecorder() if cfg.benchmark_acq else None
+    if cfg.use_synthetic_data:
+        acquire_full = make_synthetic_acquire(_full_simulator(cfg, beamline))
         dae = None
     else:
         dae = make_live_dae(
-            duration=DURATION,
-            instrument=INSTRUMENT,
-            period_per_point=PERIOD_PER_POINT,
+            duration=cfg.duration,
+            instrument=cfg.instrument,
+            period_per_point=cfg.period_per_point,
             read_time_axis=True,
             benchmark_recorder=recorder,
         )
         acquire_full = make_live_ibex_dae_acquire(
-            dae, shared_run=PERIOD_PER_POINT
+            dae, shared_run=cfg.period_per_point
         )
 
     stages = []
-    for stage_number, (selector, noise_multiplier) in enumerate(OPTIMISATION_STAGES):
+    for stage_number, (selector, noise_multiplier) in enumerate(cfg.optimisation_stages):
         indices = _stage_indices_for_selector(row_groups, row_types, selector)
         stage_rows = [rows[index] for index in indices]
         metrics = {row.metric for row in stage_rows}
@@ -513,20 +538,20 @@ def make_plan():
                 f"All PVs selected by {selector!r} must use the same metric"
             )
         bounds = [tuple(row.safe_bounds) for row in stage_rows]
-        metric = _metric_for_group(metrics.pop())
-        if len(stage_rows) > 1 and (PLOT_LIVE or PLOT_IMAGE_PATH is not None):
+        metric = _metric_for_group(metrics.pop(), cfg.metric)
+        if len(stage_rows) > 1 and cfg.live_plot.enabled:
             metric = live_metric_monitor(
                 bounds=bounds,
-                axes=PLOT_AXES,
-                alpha=METRIC_ALPHA,
-                asymmetry_rebin=PLOT_ASYMMETRY_REBIN,
-                asymmetry_time_window_ns=PLOT_ASYMMETRY_TIME_WINDOW_NS,
-                min_bin_counts=MIN_BIN_COUNTS,
-                grid_size=PLOT_GRID_SIZE,
-                minimum_points=PLOT_MINIMUM_POINTS,
-                random_state=RANDOM_SEED + stage_number,
-                show=PLOT_LIVE,
-                save_path=PLOT_IMAGE_PATH,
+                axes=cfg.live_plot.axes,
+                alpha=cfg.metric.alpha,
+                asymmetry_rebin=cfg.live_plot.asymmetry_rebin,
+                asymmetry_time_window_ns=cfg.live_plot.asymmetry_time_window_ns,
+                min_bin_counts=cfg.metric.min_bin_counts,
+                grid_size=cfg.live_plot.grid_size,
+                minimum_points=cfg.live_plot.minimum_points,
+                random_state=cfg.random_seed + stage_number,
+                show=cfg.live_plot.plot_live,
+                save_path=cfg.live_plot.image_path,
             )(metric)
             metric.set_axis_labels([row.name for row in stage_rows])
         stages.append((
@@ -581,7 +606,7 @@ def make_plan():
             if other_settle:
                 yield from bps.sleep(other_settle)
 
-        if dae is not None and PERIOD_PER_POINT:
+        if dae is not None and cfg.period_per_point:
             yield from bps.stage(dae)
         full_position = np.empty(len(motors), dtype=float)
         for index, motor in enumerate(motors):
@@ -604,16 +629,18 @@ def make_plan():
                     bounds,
                     initial_center,
                     precisions,
-                    random_state=RANDOM_SEED + stage_number,
+                    edge_margin_fraction=cfg.initial_edge_margin_fraction,
+                    steering_offsets=cfg.steering_initial_design_offsets,
+                    random_state=cfg.random_seed + stage_number,
                     use_steering_grid=not any(
                         index in optimised_indices for index in indices
                     ),
                 )
-                required_initial = len(initial_points) + INITIAL_REPEATS - 1
+                required_initial = len(initial_points) + cfg.initial_repeats - 1
                 remaining = (
-                    MAX_PERIODS - total_measurements
-                    if dae is not None and PERIOD_PER_POINT
-                    else MAX_MEASUREMENTS
+                    cfg.max_periods - total_measurements
+                    if dae is not None and cfg.period_per_point
+                    else cfg.max_measurements
                 )
                 if remaining < required_initial:
                     raise ValueError(
@@ -647,18 +674,18 @@ def make_plan():
                         extract_metrics=metric,
                         accuracy_noise_multiplier=noise_multiplier,
                         initial_coordinates=initial_points,
-                        initial_repeats=INITIAL_REPEATS,
-                        max_measurements=min(MAX_MEASUREMENTS, remaining),
+                        initial_repeats=cfg.initial_repeats,
+                        max_measurements=min(cfg.max_measurements, remaining),
                         max_acquisitions=(
-                            remaining if dae is not None and PERIOD_PER_POINT else None
+                            remaining if dae is not None and cfg.period_per_point else None
                         ),
                         minimum_step_sizes=minimum_steps,
                         precisions=precisions,
                         settle_seconds=settle_seconds,
                         final_position="best_measured",
-                        random_state=RANDOM_SEED + stage_number,
-                        verbose=VERBOSE,
-                        minimum_estimate_points=MINIMUM_ESTIMATE_POINTS,
+                        random_state=cfg.random_seed + stage_number,
+                        verbose=cfg.verbose,
+                        minimum_estimate_points=cfg.minimum_estimate_points,
                         benchmark_recorder=recorder,
                     )
                 finally:
@@ -669,7 +696,7 @@ def make_plan():
                 for index, motor in enumerate(motors):
                     full_position[index] = float((yield from bps.rd(motor)))
         finally:
-            if dae is not None and PERIOD_PER_POINT:
+            if dae is not None and cfg.period_per_point:
                 yield from bps.unstage(dae)
         print("Final PV settings:")
         for row, value in zip(rows, full_position):

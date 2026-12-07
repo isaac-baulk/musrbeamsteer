@@ -9,8 +9,10 @@ runs the configured Bluesky plan.
 """
 from __future__ import annotations
 
-from . import musr_steering_main as steering
 import os
+import sys
+sys.path.insert(0, "../blueskysteercore")
+import blueskysteercore.musr_steering_main as steering
 
 
 def main():

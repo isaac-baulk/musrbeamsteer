@@ -1,0 +1,546 @@
+import sys
+
+from numpy import var
+sys.path.insert(0, "../blueskysteercore")
+
+import math
+import os
+import tkinter as tk
+from tkinter import ttk, filedialog, messagebox
+import ast
+import pandas as pd
+from isis_dae import AcquisitionDuration
+from musr_steering_main import (
+    LivePlotConfig,
+    MetricConfig,
+    SteeringConfig,
+    SyntheticConfig,
+    default_pv_df,
+    make_plan,
+)
+
+
+def set_children_state(container: tk.Widget, enabled: bool) -> None:
+    """Recursively enable or disable all widgets inside a frame."""
+    state = "normal" if enabled else "disabled"
+    for child in container.winfo_children():
+        if isinstance(child, (ttk.Frame, ttk.LabelFrame)):
+            set_children_state(child, enabled)
+        else:
+            try:
+                child.configure(state=state)
+            except tk.TclError:
+                pass
+
+
+class SteeringConfigGUI(tk.Tk):
+    def __init__(self) -> None:
+        super().__init__()
+        self.title("MUSR Automated Beam Steering Config")
+        self.geometry("820x620")
+        self.result_config: dict | None = None
+
+        self._init_vars()
+        self._build_ui()
+        self._bind_conditions()
+        self._refresh_all_conditions()
+
+    def _init_vars(self) -> None:
+        # General & DAE
+        self.use_synthetic_data = tk.BooleanVar(value=True)
+        self.use_synthetic_motors = tk.BooleanVar(value=True)
+        self.instrument = tk.StringVar(value="MUSR_LONGITUDINAL")
+        self.period_per_point = tk.BooleanVar(value=True)
+        self.max_periods = tk.IntVar(value=60)
+        self.benchmark_acq = tk.BooleanVar(value=False)
+
+        # Duration
+        self.duration_mode = tk.StringVar(value="events")
+        self.duration_value = tk.DoubleVar(value=1_000_000)
+
+        # Optimiser & Metrics
+        self.move_timeout = tk.DoubleVar(value=30.0)
+        self.initial_edge_margin = tk.DoubleVar(value=0.10)
+        self.max_measurements = tk.IntVar(value=50)
+        self.initial_repeats = tk.IntVar(value=3)
+        self.verbose = tk.IntVar(value=2)
+        self.min_estimate_points = tk.IntVar(value=1024)
+        self.metric_alpha = tk.DoubleVar(value=1.0)
+        self.background_asym = tk.DoubleVar(value=0.2)
+        self.metric_rebin = tk.IntVar(value=1)
+        self.min_bin_counts = tk.DoubleVar(value=10.0)
+        self.metric_t_min = tk.DoubleVar(value=0.0)
+        self.metric_t_max = tk.DoubleVar(value=30000.0)
+
+        # Synthetic
+        self.center_str = tk.StringVar(value="[0.1, -0.3, 0.0, 0.0, 10.0]")
+        self.min_beam_sigma = tk.DoubleVar(value=2.0)
+        self.sample_half_width = tk.DoubleVar(value=5.0)
+        self.aperture_half_width = tk.StringVar(value="")  # blank -> None
+        self.steering_mm_per_unit = tk.DoubleVar(value=10.0)
+        self.quad_defocus_rate = tk.DoubleVar(value=4.0)
+        self.kt_delta = tk.DoubleVar(value=0.75)
+        self.initial_asymmetry = tk.DoubleVar(value=0.23)
+        self.random_seed = tk.IntVar(value=20261023)
+
+        # Live Plot
+        self.plot_live = tk.BooleanVar(value=True)
+        self.plot_image_path = tk.StringVar(value="")
+        self.plot_axes = tk.StringVar(value="")  # blank -> None, or e.g. (0, 1)
+        self.plot_grid_size = tk.IntVar(value=65)
+        self.plot_min_points = tk.IntVar(value=1024)
+        self.plot_asym_rebin = tk.IntVar(value=8)
+        self.plot_t_min = tk.DoubleVar(value=0.0)
+        self.plot_t_max = tk.DoubleVar(value=32000.0)
+
+    def _build_ui(self) -> None:
+        self.notebook = ttk.Notebook(self)
+        self.notebook.pack(fill="both", expand=True, padx=10, pady=10)
+
+        self.tab_general = ttk.Frame(self.notebook, padding=10)
+        self.tab_pvs = ttk.Frame(self.notebook, padding=10)
+        self.tab_stages = ttk.Frame(self.notebook, padding=10)
+        self.tab_optimiser = ttk.Frame(self.notebook, padding=10)
+        self.tab_synthetic = ttk.Frame(self.notebook, padding=10)
+        self.tab_plot = ttk.Frame(self.notebook, padding=10)
+
+        self.notebook.add(self.tab_general, text="General & DAE")
+        self.notebook.add(self.tab_pvs, text="PVs (PV_DF)")
+        self.notebook.add(self.tab_stages, text="Optimisation Stages")
+        self.notebook.add(self.tab_optimiser, text="Optimiser & Metrics")
+        self.notebook.add(self.tab_synthetic, text="Synthetic")
+        self.notebook.add(self.tab_plot, text="Live Plot")
+
+        self._build_general_tab()
+        self._build_pv_tab()
+        self._build_stages_tab()
+        self._build_optimiser_tab()
+        self._build_synthetic_tab()
+        self._build_plot_tab()
+
+        # Bottom action bar
+        btn_bar = ttk.Frame(self, padding=(10, 0, 10, 10))
+        btn_bar.pack(fill="x")
+        ttk.Button(btn_bar, text="Cancel", command=self.destroy).pack(side="right", padx=5)
+        ttk.Button(btn_bar, text="Run Optimisation", command=self._on_submit).pack(side="right")
+
+    def _add_row(self, parent: tk.Widget, row: int, label: str, widget: tk.Widget) -> None:
+        ttk.Label(parent, text=label).grid(row=row, column=0, sticky="w", pady=3, padx=(0, 10))
+        widget.grid(row=row, column=1, sticky="ew", pady=3)
+        parent.columnconfigure(1, weight=1)
+
+    def _build_general_tab(self) -> None:
+        ttk.Checkbutton(self.tab_general, text="Use Synthetic Data", variable=self.use_synthetic_data).grid(row=0, column=0, sticky="w")
+        ttk.Checkbutton(self.tab_general, text="Use Synthetic Motors", variable=self.use_synthetic_motors).grid(row=1, column=0, sticky="w")
+
+        # Live DAE sub-frame (conditionally disabled when USE_SYNTHETIC_DATA=True)
+        self.dae_frame = ttk.LabelFrame(self.tab_general, text="Live DAE Settings", padding=8)
+        self.dae_frame.grid(row=2, column=0, columnspan=2, sticky="ew", pady=10)
+
+        self._add_row(
+            self.dae_frame, 0, "Instrument:",
+            ttk.Combobox(self.dae_frame, textvariable=self.instrument,
+                         values=["MUSR_LONGITUDINAL", "MUSR_TRANSVERSE", "EMU", "HIFI"], state="readonly")
+        )
+        ttk.Checkbutton(self.dae_frame, text="Period Per Point (shared run)", variable=self.period_per_point).grid(row=1, column=0, columnspan=2, sticky="w")
+        self.max_periods_entry = ttk.Entry(self.dae_frame, textvariable=self.max_periods)
+        self._add_row(self.dae_frame, 2, "Max Periods:", self.max_periods_entry)
+        ttk.Checkbutton(self.dae_frame, text="Benchmark Acquisition", variable=self.benchmark_acq).grid(row=3, column=0, columnspan=2, sticky="w")
+
+        # Duration sub-frame (always active)
+        dur_frame = ttk.LabelFrame(self.tab_general, text="Acquisition Duration", padding=8)
+        dur_frame.grid(row=3, column=0, columnspan=2, sticky="ew")
+        self._add_row(
+            dur_frame, 0, "Mode:",
+            ttk.Combobox(dur_frame, textvariable=self.duration_mode,
+                         values=["events", "good_frames", "seconds"], state="readonly")
+        )
+        self._add_row(dur_frame, 1, "Value:", ttk.Entry(dur_frame, textvariable=self.duration_value))
+
+
+    def _build_pv_tab(self) -> None:
+        tree_frame = ttk.Frame(self.tab_pvs)
+        tree_frame.pack(fill="both", expand=True)
+
+        self.pv_tree = ttk.Treeview(tree_frame, columns=SteeringConfig.PV_COLUMNS, show="headings", height=10)
+        for col in SteeringConfig.PV_COLUMNS:
+            self.pv_tree.heading(col, text=col)
+            width = 160 if "pv" in col or col == "metric" else 85
+            self.pv_tree.column(col, width=width, anchor="w")
+
+        y_scroll = ttk.Scrollbar(tree_frame, orient="vertical", command=self.pv_tree.yview)
+        x_scroll = ttk.Scrollbar(tree_frame, orient="horizontal", command=self.pv_tree.xview)
+        self.pv_tree.configure(yscrollcommand=y_scroll.set, xscrollcommand=x_scroll.set)
+
+        self.pv_tree.grid(row=0, column=0, sticky="nsew")
+        y_scroll.grid(row=0, column=1, sticky="ns")
+        x_scroll.grid(row=1, column=0, sticky="ew")
+        tree_frame.rowconfigure(0, weight=1)
+        tree_frame.columnconfigure(0, weight=1)
+
+        # Populate with defaults from musr_steering_main.default_pv_df()
+        for _, row in default_pv_df().iterrows():
+            self.pv_tree.insert("", "end", values=[repr(row[c]) if c in ("group", "safe_bounds") else row[c] for c in SteeringConfig.PV_COLUMNS])
+
+        btn_frame = ttk.Frame(self.tab_pvs, padding=(0, 8, 0, 0))
+        btn_frame.pack(fill="x")
+        ttk.Button(btn_frame, text="Add PV", command=lambda: self._open_pv_modal()).pack(side="left", padx=(0, 5))
+        ttk.Button(btn_frame, text="Edit Selected", command=self._edit_selected_pv).pack(side="left", padx=5)
+        ttk.Button(btn_frame, text="Delete Selected", command=self._delete_selected_pv).pack(side="left", padx=5)
+
+        self.pv_tree.bind("<Double-1>", lambda _e: self._edit_selected_pv())
+
+
+    def _edit_selected_pv(self) -> None:
+        sel = self.pv_tree.selection()
+        if not sel:
+            return
+        item_id = sel[0]
+        values = self.pv_tree.item(item_id, "values")
+        self._open_pv_modal(item_id=item_id, initial_values=dict(zip(SteeringConfig.PV_COLUMNS, values)))
+
+
+    def _delete_selected_pv(self) -> None:
+        for item_id in self.pv_tree.selection():
+            self.pv_tree.delete(item_id)
+
+
+    def _open_pv_modal(self, item_id: str | None = None, initial_values: dict | None = None) -> None:
+        modal = tk.Toplevel(self)
+        modal.title("Edit PV" if item_id else "Add PV")
+        modal.grab_set()
+
+        defaults = {
+            "name": "", "type": "steering", "group": "[1]",
+            "setpoint_pv": "", "readback_pv": "", "tolerance": "0.01",
+            "initial_position": "0.0", "initial_guess": "0.0",
+            "safe_bounds": "(-1.0, 1.0)", "settle_seconds": "1.0",
+            "minimum_step_size": "0.01", "precision": "3",
+            "metric": "asym_diff_count_rate",
+        }
+        if initial_values:
+            defaults.update(initial_values)
+
+        vars_map: dict[str, tk.StringVar] = {}
+        form = ttk.Frame(modal, padding=10)
+        form.pack(fill="both", expand=True)
+
+        for idx, col in enumerate(SteeringConfig.PV_COLUMNS):
+            ttk.Label(form, text=f"{col}:").grid(row=idx, column=0, sticky="w", pady=2, padx=(0, 8))
+            var = tk.StringVar(value=str(defaults[col]))
+            vars_map[col] = var
+            if col == "type":
+                w = ttk.Combobox(form, textvariable=var, values=SteeringConfig.PV_TYPES, state="readonly")
+            elif col == "metric":
+                w = ttk.Combobox(form, textvariable=var, values=MetricConfig.SUPPORTED_METRICS, state="readonly")
+            else:
+                w = ttk.Entry(form, textvariable=var, width=38)
+            w.grid(row=idx, column=1, sticky="ew", pady=2)
+
+        def _save() -> None:
+            try:
+                # Parse & validate row types before inserting into Treeview
+                row_vals = [
+                    vars_map["name"].get().strip(),
+                    vars_map["type"].get(),
+                    repr(ast.literal_eval(vars_map["group"].get())),
+                    vars_map["setpoint_pv"].get().strip(),
+                    vars_map["readback_pv"].get().strip(),
+                    float(vars_map["tolerance"].get()),
+                    float(vars_map["initial_position"].get()),
+                    float(vars_map["initial_guess"].get()),
+                    repr(tuple(float(x) for x in ast.literal_eval(vars_map["safe_bounds"].get()))),
+                    float(vars_map["settle_seconds"].get()),
+                    float(vars_map["minimum_step_size"].get()),
+                    int(vars_map["precision"].get()),
+                    vars_map["metric"].get(),
+                ]
+                if not row_vals[0]:
+                    raise ValueError("PV name cannot be empty.")
+            except Exception as exc:
+                messagebox.showerror("Invalid PV Row", str(exc), parent=modal)
+                return
+
+            if item_id:
+                self.pv_tree.item(item_id, values=row_vals)
+            else:
+                self.pv_tree.insert("", "end", values=row_vals)
+            modal.destroy()
+
+        btns = ttk.Frame(modal, padding=(10, 0, 10, 10))
+        btns.pack(fill="x")
+        ttk.Button(btns, text="Cancel", command=modal.destroy).pack(side="right", padx=5)
+        ttk.Button(btns, text="Save", command=_save).pack(side="right")
+
+
+    def _get_pv_df(self) -> pd.DataFrame:
+        """Convert the Treeview rows back into a typed pandas DataFrame."""
+        rows = []
+        for item_id in self.pv_tree.get_children():
+            v = self.pv_tree.item(item_id, "values")
+            rows.append([
+                str(v[0]),                              # name
+                str(v[1]),                              # type
+                ast.literal_eval(v[2]),                 # group
+                str(v[3]),                              # setpoint_pv
+                str(v[4]),                              # readback_pv
+                float(v[5]),                            # tolerance
+                float(v[6]),                            # initial_position
+                float(v[7]),                            # initial_guess
+                tuple(ast.literal_eval(v[8])),          # safe_bounds
+                float(v[9]),                            # settle_seconds
+                float(v[10]),                           # minimum_step_size
+                int(v[11]),                             # precision
+                str(v[12]),                             # metric
+            ])
+        return pd.DataFrame(rows, columns=list(SteeringConfig.PV_COLUMNS))
+
+    def _build_optimiser_tab(self) -> None:
+        self._add_row(self.tab_optimiser, 0, "Move Timeout (s):", ttk.Entry(self.tab_optimiser, textvariable=self.move_timeout))
+        self._add_row(self.tab_optimiser, 1, "Max Measurements:", ttk.Entry(self.tab_optimiser, textvariable=self.max_measurements))
+        self._add_row(self.tab_optimiser, 2, "Initial Repeats:", ttk.Entry(self.tab_optimiser, textvariable=self.initial_repeats))
+        self._add_row(
+            self.tab_optimiser, 3, "Verbose Level:",
+            ttk.Combobox(self.tab_optimiser, textvariable=self.verbose, values=[0, 1, 2], state="readonly")
+        )
+        self.min_est_entry = ttk.Entry(self.tab_optimiser, textvariable=self.min_estimate_points)
+        self._add_row(self.tab_optimiser, 4, "Minimum Estimate Points (Verbose=2):", self.min_est_entry)
+        self._add_row(self.tab_optimiser, 5, "Metric Alpha:", ttk.Entry(self.tab_optimiser, textvariable=self.metric_alpha))
+        self._add_row(self.tab_optimiser, 6, "Background Asymmetry:", ttk.Entry(self.tab_optimiser, textvariable=self.background_asym))
+
+    def _build_synthetic_tab(self) -> None:
+        self._add_row(self.tab_synthetic, 0, "True Centers (list):", ttk.Entry(self.tab_synthetic, textvariable=self.center_str))
+        self._add_row(self.tab_synthetic, 1, "Min Beam Sigma (mm):", ttk.Entry(self.tab_synthetic, textvariable=self.min_beam_sigma))
+        self._add_row(self.tab_synthetic, 2, "Sample Half Width (mm):", ttk.Entry(self.tab_synthetic, textvariable=self.sample_half_width))
+        self._add_row(self.tab_synthetic, 3, "Aperture Half Width (blank=None):", ttk.Entry(self.tab_synthetic, textvariable=self.aperture_half_width))
+        self._add_row(self.tab_synthetic, 4, "KT Delta (us^-1):", ttk.Entry(self.tab_synthetic, textvariable=self.kt_delta))
+        self._add_row(self.tab_synthetic, 5, "Random Seed:", ttk.Entry(self.tab_synthetic, textvariable=self.random_seed))
+
+    def _build_stages_tab(self) -> None:
+        cols = ("selector", "noise_multiplier")
+        self.stages_tree = ttk.Treeview(self.tab_stages, columns=cols, show="headings", height=8)
+        self.stages_tree.heading("selector", text="Selector (group or PV type)")
+        self.stages_tree.heading("noise_multiplier", text="Noise Multiplier")
+        self.stages_tree.column("selector", width=220)
+        self.stages_tree.column("noise_multiplier", width=160)
+        self.stages_tree.pack(fill="both", expand=True)
+
+        # Populate with default stages from SteeringConfig
+        for selector, mult in SteeringConfig().optimisation_stages:
+            self.stages_tree.insert("", "end", values=(selector, mult))
+
+        # Inline add/edit controls
+        ctrl = ttk.Frame(self.tab_stages, padding=(0, 8, 0, 0))
+        ctrl.pack(fill="x")
+
+        ttk.Label(ctrl, text="Selector:").pack(side="left")
+        self.stage_selector_var = tk.StringVar(value="steering")
+        ttk.Entry(ctrl, textvariable=self.stage_selector_var, width=16).pack(side="left", padx=(4, 10))
+
+        ttk.Label(ctrl, text="Noise Multiplier:").pack(side="left")
+        self.stage_mult_var = tk.StringVar(value="0.25")
+        ttk.Entry(ctrl, textvariable=self.stage_mult_var, width=10).pack(side="left", padx=(4, 10))
+
+        ttk.Button(ctrl, text="Add", command=self._add_stage).pack(side="left", padx=2)
+        ttk.Button(ctrl, text="Edit Multiplier", command=self._edit_stage).pack(side="left", padx=2)
+        ttk.Button(ctrl, text="Delete", command=self._delete_stage).pack(side="left", padx=2)
+        ttk.Button(ctrl, text="Move Up", command=lambda: self._move_stage(-1)).pack(side="left", padx=2)
+        ttk.Button(ctrl, text="Move Down", command=lambda: self._move_stage(1)).pack(side="left", padx=2)
+
+    def _add_stage(self) -> None:
+        selector = self.stage_selector_var.get().strip()
+        try:
+            mult = float(self.stage_mult_var.get())
+            if not selector:
+                raise ValueError("Selector must be non-empty.")
+            if not math.isfinite(mult) or mult <= 0:
+                raise ValueError("Noise multiplier must be finite and > 0.")
+        except ValueError as exc:
+            messagebox.showerror("Invalid Stage", str(exc))
+            return
+        self.stages_tree.insert("", "end", values=(selector, mult))
+
+    def _edit_stage(self) -> None:
+        selection = self.stages_tree.selection()
+        if not selection:
+            return
+        item_id = selection[0]
+        selector = self.stages_tree.item(item_id, "values")[0]
+        try:
+            multiplier = float(self.stage_mult_var.get())
+            if not math.isfinite(multiplier) or multiplier <= 0:
+                raise ValueError("Noise multiplier must be finite and > 0.")
+        except ValueError as exc:
+            messagebox.showerror("Invalid Stage", str(exc))
+            return
+        self.stages_tree.item(item_id, values=(selector, multiplier))
+
+    def _delete_stage(self) -> None:
+        for item_id in self.stages_tree.selection():
+            self.stages_tree.delete(item_id)
+
+
+    def _move_stage(self, delta: int) -> None:
+        sel = self.stages_tree.selection()
+        if not sel:
+            return
+        item_id = sel[0]
+        idx = self.stages_tree.index(item_id)
+        new_idx = max(0, min(len(self.stages_tree.get_children()) - 1, idx + delta))
+        self.stages_tree.move(item_id, "", new_idx)
+
+
+    def _get_optimisation_stages(self) -> tuple[tuple[str, float], ...]:
+        return tuple(
+            (str(self.stages_tree.item(i, "values")[0]), float(self.stages_tree.item(i, "values")[1]))
+            for i in self.stages_tree.get_children()
+        )
+
+    def _build_plot_tab(self) -> None:
+        ttk.Checkbutton(self.tab_plot, text="Show Live Qt Plot (PLOT_LIVE)", variable=self.plot_live).grid(row=0, column=0, columnspan=3, sticky="w")
+
+        ttk.Label(self.tab_plot, text="Save Image Path (optional):").grid(row=1, column=0, sticky="w", pady=4)
+        ttk.Entry(self.tab_plot, textvariable=self.plot_image_path).grid(row=1, column=1, sticky="ew", pady=4)
+        ttk.Button(self.tab_plot, text="Browse...", command=self._browse_plot_path).grid(row=1, column=2, padx=(5, 0))
+        self.tab_plot.columnconfigure(1, weight=1)
+
+        # Conditionally active plot options
+        self.plot_options_frame = ttk.LabelFrame(self.tab_plot, text="Plot Options", padding=8)
+        self.plot_options_frame.grid(row=2, column=0, columnspan=3, sticky="ew", pady=10)
+        self._add_row(self.plot_options_frame, 0, "Plot Axes (blank=default):", ttk.Entry(self.plot_options_frame, textvariable=self.plot_axes))
+        self._add_row(self.plot_options_frame, 1, "Grid Size:", ttk.Entry(self.plot_options_frame, textvariable=self.plot_grid_size))
+        self._add_row(self.plot_options_frame, 2, "Minimum Points:", ttk.Entry(self.plot_options_frame, textvariable=self.plot_min_points))
+        self._add_row(self.plot_options_frame, 3, "Asymmetry Rebin:", ttk.Entry(self.plot_options_frame, textvariable=self.plot_asym_rebin))
+
+    def _browse_plot_path(self) -> None:
+        path = filedialog.asksaveasfilename(defaultextension=".png", filetypes=[("PNG Image", "*.png")])
+        if path:
+            self.plot_image_path.set(path)
+
+    # ---------- Conditional State Logic ----------
+    def _bind_conditions(self) -> None:
+        self.use_synthetic_data.trace_add("write", lambda *_: self._update_synthetic_and_dae())
+        self.period_per_point.trace_add("write", lambda *_: self._update_synthetic_and_dae())
+        self.verbose.trace_add("write", lambda *_: self._update_verbose())
+        self.plot_live.trace_add("write", lambda *_: self._update_plot_options())
+        self.plot_image_path.trace_add("write", lambda *_: self._update_plot_options())
+
+    def _refresh_all_conditions(self) -> None:
+        self._update_synthetic_and_dae()
+        self._update_verbose()
+        self._update_plot_options()
+
+    def _update_synthetic_and_dae(self) -> None:
+        is_synth = self.use_synthetic_data.get()
+        # Disable/enable the entire Synthetic tab
+        self.notebook.tab(self.tab_synthetic, state="normal" if is_synth else "disabled")
+        # Enable/disable Live DAE frame
+        set_children_state(self.dae_frame, enabled=not is_synth)
+        # MAX_PERIODS only applies when Live DAE AND PERIOD_PER_POINT are active
+        if not is_synth:
+            self.max_periods_entry.configure(
+                state="normal" if self.period_per_point.get() else "disabled"
+            )
+
+    def _update_verbose(self) -> None:
+        self.min_est_entry.configure(state="normal" if self.verbose.get() == 2 else "disabled")
+
+    def _update_plot_options(self) -> None:
+        needs_plot = self.plot_live.get() or bool(self.plot_image_path.get().strip())
+        set_children_state(self.plot_options_frame, enabled=needs_plot)
+
+    def _on_submit(self) -> None:
+        try:
+            # 1. Build AcquisitionDuration
+            mode = self.duration_mode.get()
+            raw_dur = self.duration_value.get()
+            duration = getattr(AcquisitionDuration, mode)(
+                int(raw_dur) if mode != "seconds" else float(raw_dur)
+            )
+
+            # 2. Parse optional / literal fields
+            aperture_raw = self.aperture_half_width.get().strip()
+            aperture_half_width = float(aperture_raw) if aperture_raw else None
+
+            plot_path = self.plot_image_path.get().strip() or None
+            plot_axes_raw = self.plot_axes.get().strip()
+            plot_axes = tuple(ast.literal_eval(plot_axes_raw)) if plot_axes_raw else None
+
+            # 3. Construct nested dataclasses
+            metric_cfg = MetricConfig(
+                time_window_ns=(self.metric_t_min.get(), self.metric_t_max.get()),
+                rebin=self.metric_rebin.get(),
+                alpha=self.metric_alpha.get(),
+                background_asymmetry=self.background_asym.get(),
+                min_bin_counts=self.min_bin_counts.get(),
+            )
+
+            synthetic_cfg = SyntheticConfig(
+                center=list(ast.literal_eval(self.center_str.get())),
+                min_beam_sigma_mm=self.min_beam_sigma.get(),
+                sample_half_width_mm=self.sample_half_width.get(),
+                aperture_half_width_mm=aperture_half_width,
+                steering_mm_per_unit=self.steering_mm_per_unit.get(),
+                quad_defocus_rate=self.quad_defocus_rate.get(),
+                kt_delta_us_inv=self.kt_delta.get(),
+                initial_asymmetry=self.initial_asymmetry.get(),
+            )
+
+            live_plot_cfg = LivePlotConfig(
+                plot_live=self.plot_live.get(),
+                axes=plot_axes,
+                grid_size=self.plot_grid_size.get(),
+                minimum_points=self.plot_min_points.get(),
+                asymmetry_rebin=self.plot_asym_rebin.get(),
+                asymmetry_time_window_ns=(self.plot_t_min.get(), self.plot_t_max.get()),
+                image_path=plot_path,
+            )
+
+            # 4. Assemble top-level SteeringConfig
+            # Replace default_pv_df() / defaults below with your Treeview getters once added
+            cfg = SteeringConfig(
+                use_synthetic_data=self.use_synthetic_data.get(),
+                use_synthetic_motors=self.use_synthetic_motors.get(),
+                max_periods=self.max_periods.get(),
+                period_per_point=self.period_per_point.get(),
+                benchmark_acq=self.benchmark_acq.get(),
+                instrument=self.instrument.get(),
+                pv_df=self._get_pv_df() if hasattr(self, "_get_pv_df") else default_pv_df(),
+                move_timeout_seconds=self.move_timeout.get(),
+                initial_edge_margin_fraction=self.initial_edge_margin.get(),
+                duration=duration,
+                max_measurements=self.max_measurements.get(),
+                initial_repeats=self.initial_repeats.get(),
+                verbose=self.verbose.get(),
+                minimum_estimate_points=self.min_estimate_points.get(),
+                random_seed=self.random_seed.get(),
+                metric=metric_cfg,
+                synthetic=synthetic_cfg,
+                live_plot=live_plot_cfg,
+            )
+
+            # 5. Validate while the GUI is still open so the user can fix mistakes
+            cfg.validate()
+
+        except Exception as exc:
+            messagebox.showerror("Invalid Configuration", str(exc))
+            return
+
+        self.result_config = cfg
+        self.destroy()
+
+def main():
+    app = SteeringConfigGUI()
+    app.mainloop()
+
+    if app.result_config is not None:
+        # Start Bluesky RunEngine on the main thread after Tkinter closes
+        os.environ.setdefault("MPLBACKEND", "QtAgg")
+        plan = make_plan(app.result_config)
+
+        from bluesky import RunEngine
+        re = RunEngine({})
+        return re(plan)
+
+if __name__ == "__main__":
+    main()

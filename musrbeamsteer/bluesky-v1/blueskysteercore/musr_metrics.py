@@ -22,7 +22,7 @@ from typing import Any
 
 import numpy as np
 
-from .metrics import IndependentMetric, GlobalMetric, _field
+from metrics import IndependentMetric, GlobalMetric, _field
 
 
 def _time_binned_asymmetry(
