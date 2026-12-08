@@ -1,12 +1,20 @@
 import sys
+import matplotlib
+matplotlib.use("Agg")
 
 from numpy import var
 sys.path.insert(0, "../blueskysteercore")
 
 import math
 import os
+import queue
+import sys
+import asyncio
+import tempfile
+import threading
 import tkinter as tk
-from tkinter import ttk, filedialog, messagebox
+from tkinter import ttk, filedialog, messagebox, scrolledtext
+from PIL import Image, ImageTk
 import ast
 import pandas as pd
 from isis_dae import AcquisitionDuration
@@ -18,6 +26,9 @@ from musr_steering_main import (
     default_pv_df,
     make_plan,
 )
+
+from bluesky import RunEngine
+from bluesky.utils import RunEngineInterrupted
 
 
 def set_children_state(container: tk.Widget, enabled: bool) -> None:
@@ -44,6 +55,9 @@ class SteeringConfigGUI(tk.Tk):
         self._build_ui()
         self._bind_conditions()
         self._refresh_all_conditions()
+
+        self._re: RunEngine | None = None
+        self._re_loop: asyncio.AbstractEventLoop | None = None
 
     def _init_vars(self) -> None:
         # General & DAE
@@ -103,6 +117,7 @@ class SteeringConfigGUI(tk.Tk):
         self.tab_optimiser = ttk.Frame(self.notebook, padding=10)
         self.tab_synthetic = ttk.Frame(self.notebook, padding=10)
         self.tab_plot = ttk.Frame(self.notebook, padding=10)
+        self.tab_monitor = RunMonitorTab(self.notebook)
 
         self.notebook.add(self.tab_general, text="General & DAE")
         self.notebook.add(self.tab_pvs, text="PVs (PV_DF)")
@@ -110,6 +125,7 @@ class SteeringConfigGUI(tk.Tk):
         self.notebook.add(self.tab_optimiser, text="Optimiser & Metrics")
         self.notebook.add(self.tab_synthetic, text="Synthetic")
         self.notebook.add(self.tab_plot, text="Live Plot")
+        self.notebook.add(self.tab_monitor, text="Run Monitor")
 
         self._build_general_tab()
         self._build_pv_tab()
@@ -121,8 +137,15 @@ class SteeringConfigGUI(tk.Tk):
         # Bottom action bar
         btn_bar = ttk.Frame(self, padding=(10, 0, 10, 10))
         btn_bar.pack(fill="x")
+        # In the bottom button bar:
         ttk.Button(btn_bar, text="Cancel", command=self.destroy).pack(side="right", padx=5)
-        ttk.Button(btn_bar, text="Run Optimisation", command=self._on_submit).pack(side="right")
+
+        self.abort_btn = ttk.Button(btn_bar, text="Abort Run", command=self._on_abort, state="disabled")
+        self.abort_btn.pack(side="right", padx=(0, 5))
+
+        self.run_btn = ttk.Button(btn_bar, text="Run Optimisation", command=self._on_submit)
+        self.run_btn.pack(side="right")
+
 
     def _add_row(self, parent: tk.Widget, row: int, label: str, widget: tk.Widget) -> None:
         ttk.Label(parent, text=label).grid(row=row, column=0, sticky="w", pady=3, padx=(0, 10))
@@ -526,21 +549,192 @@ class SteeringConfigGUI(tk.Tk):
             messagebox.showerror("Invalid Configuration", str(exc))
             return
 
-        self.result_config = cfg
-        self.destroy()
+        self._start_embedded_run(cfg)
 
-def main():
+    def _start_embedded_run(self, cfg: SteeringConfig) -> None:
+        if cfg.live_plot.plot_live or cfg.live_plot.image_path:
+            png_path = cfg.live_plot.image_path or os.path.join(
+                tempfile.gettempdir(), "musr_live_monitor.png"
+            )
+            cfg.live_plot.plot_live = False
+            cfg.live_plot.image_path = png_path
+        else:
+            png_path = None
+
+        try:
+            plan = make_plan(cfg)
+        except Exception as exc:
+            messagebox.showerror("Plan Setup Failed", str(exc))
+            return
+
+        self.run_btn.configure(state="disabled")
+        self.abort_btn.configure(state="normal")
+        self.notebook.select(self.tab_monitor)
+        self.tab_monitor.start_monitoring(png_path)
+
+        def _worker() -> None:
+            orig_stdout, orig_stderr = sys.stdout, sys.stderr
+            sys.stdout = QueueStream(self.tab_monitor.log_queue, orig_stdout)
+            sys.stderr = QueueStream(self.tab_monitor.log_queue, orig_stderr)
+
+            loop = asyncio.new_event_loop()
+            asyncio.set_event_loop(loop)
+            re = RunEngine(context_managers=[], loop=loop)
+            self._re = re
+            self._re_loop = loop
+            try:
+                re(plan)
+            except RunEngineInterrupted:
+                print("\n[ABORTED] Optimisation aborted by user.\n")
+            except Exception as exc:
+                print(f"\n[ERROR] Optimisation failed: {exc}\n", file=sys.stderr)
+            finally:
+                self._re = None
+                self._re_loop = None
+                loop.close()
+                sys.stdout, sys.stderr = orig_stdout, orig_stderr
+                self.after(0, self._on_run_finished)
+
+        threading.Thread(target=_worker, daemon=True).start()
+
+
+    def _on_abort(self) -> None:
+        if self._re is None or self._re_loop is None or self._re_loop.is_closed():
+            return
+        self.abort_btn.configure(state="disabled")
+        self.tab_monitor.append_text("\n[ABORTING] Requesting RunEngine abort...\n")
+        self._re_loop.call_soon_threadsafe(self._re.abort, "Aborted from GUI")
+
+
+    def _on_run_finished(self) -> None:
+        self.tab_monitor.stop_monitoring()
+        self.run_btn.configure(state="normal")
+        self.abort_btn.configure(state="disabled")
+
+# =========================== 2. LIVE GUI ===============================
+
+class QueueStream:
+    """Redirects stdout/stderr into a thread-safe queue (while still teeing to the real console)."""
+    def __init__(self, msg_queue: queue.Queue[str], original_stream) -> None:
+        self.msg_queue = msg_queue
+        self.original_stream = original_stream
+
+    def write(self, text: str) -> int:
+        if text:
+            self.msg_queue.put(text)
+            if self.original_stream is not None:
+                self.original_stream.write(text)
+        return len(text)
+
+    def flush(self) -> None:
+        if self.original_stream is not None:
+            self.original_stream.flush()
+
+
+class RunMonitorTab(ttk.Frame):
+    """Side-by-side live PNG plot and scrolling console output."""
+    def __init__(self, parent: tk.Widget, poll_ms: int = 250) -> None:
+        super().__init__(parent, padding=8)
+        self.poll_ms = poll_ms
+        self.image_path: str | None = None
+        self._last_mtime = 0.0
+        self._photo = None
+        self._polling = False
+        self.log_queue: queue.Queue[str] = queue.Queue()
+
+        # Resizable split pane: Live Plot (left) | Console Output (right)
+        paned = ttk.PanedWindow(self, orient="horizontal")
+        paned.pack(fill="both", expand=True)
+
+        # Left pane: Live Plot
+        plot_frame = ttk.LabelFrame(paned, text="Live Plot", padding=6)
+        self.img_label = ttk.Label(plot_frame, text="Waiting for first plot update...", anchor="center")
+        self.img_label.pack(fill="both", expand=True)
+        paned.add(plot_frame, weight=3)
+
+        # Right pane: Console Output
+        console_frame = ttk.LabelFrame(paned, text="Console Output", padding=6)
+        self.console = scrolledtext.ScrolledText(
+            console_frame,
+            wrap="word",
+            state="disabled",
+            font=("Consolas", 9),
+            width=45,
+        )
+        self.console.pack(fill="both", expand=True)
+
+        clear_btn = ttk.Button(console_frame, text="Clear Console", command=self.clear_console)
+        clear_btn.pack(anchor="e", pady=(6, 0))
+        paned.add(console_frame, weight=2)
+
+    def clear_console(self) -> None:
+        self.console.configure(state="normal")
+        self.console.delete("1.0", "end")
+        self.console.configure(state="disabled")
+
+    def append_text(self, text: str) -> None:
+        self.console.configure(state="normal")
+        self.console.insert("end", text)
+        self.console.see("end")
+        self.console.configure(state="disabled")
+
+    def start_monitoring(self, image_path: str | None) -> None:
+        self.image_path = image_path
+        self._last_mtime = 0.0
+        self._photo = None
+        self.img_label.configure(
+            image="",
+            text="Waiting for first plot update..." if image_path else "Live plotting disabled for this run.",
+        )
+        self.clear_console()
+        self._polling = True
+        self._poll()
+
+    def stop_monitoring(self) -> None:
+        self._flush_log_queue()
+        self._poll_image()
+        self._polling = False
+
+    def _poll(self) -> None:
+        if not self._polling:
+            return
+        self._flush_log_queue()
+        self._poll_image()
+        self.after(self.poll_ms, self._poll)
+
+    def _flush_log_queue(self) -> None:
+        chunks: list[str] = []
+        while True:
+            try:
+                chunks.append(self.log_queue.get_nowait())
+            except queue.Empty:
+                break
+        if chunks:
+            self.append_text("".join(chunks))
+
+    def _poll_image(self) -> None:
+        if not self.image_path or not os.path.exists(self.image_path):
+            return
+        mtime = os.path.getmtime(self.image_path)
+        if mtime <= self._last_mtime:
+            return
+        try:
+            img = Image.open(self.image_path)
+            # Fit inside the current label dimensions (with sensible fallback)
+            max_w = max(self.img_label.winfo_width() - 12, 480)
+            max_h = max(self.img_label.winfo_height() - 12, 360)
+            img.thumbnail((max_w, max_h))
+            self._photo = ImageTk.PhotoImage(img)
+            self.img_label.configure(image=self._photo, text="")
+            self._last_mtime = mtime
+        except OSError:
+            # File may still be mid-write; retry on the next poll tick
+            pass
+
+def main() -> None:
     app = SteeringConfigGUI()
     app.mainloop()
 
-    if app.result_config is not None:
-        # Start Bluesky RunEngine on the main thread after Tkinter closes
-        os.environ.setdefault("MPLBACKEND", "QtAgg")
-        plan = make_plan(app.result_config)
-
-        from bluesky import RunEngine
-        re = RunEngine({})
-        return re(plan)
 
 if __name__ == "__main__":
     main()
