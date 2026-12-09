@@ -12,20 +12,20 @@ from typing import ClassVar
 import numpy as np
 import pandas as pd
 
-from acquisition import make_live_ibex_dae_acquire, make_synthetic_acquire
-from benchmarking import BenchmarkRecorder
-from bluesky_integration import minimize_plan
-from gp_kg_minimizer import gaussian_initial_coordinates
-from isis_dae import AcquisitionDuration, make_live_dae
-from live_monitor import live_metric_monitor
-from musr_metrics import (
+from .acquisition import make_live_ibex_dae_acquire, make_synthetic_acquire
+from .benchmarking import BenchmarkRecorder
+from .bluesky_integration import minimize_plan
+from .gp_kg_minimizer import gaussian_initial_coordinates
+from .isis_dae import AcquisitionDuration, make_live_dae
+from .live_monitor import live_metric_monitor
+from .musr_metrics import (
     asym_diff_count_rate_metric,
     asym_squared_count_rate_metric,
     integrated_asymmetry_metric,
     pca_asymmetry_metric,
 )
-from positioners import make_setpoint_readback_axis
-from synthetic import (
+from .positioners import make_setpoint_readback_axis
+from .synthetic import (
     SyntheticBeamline,
     SyntheticQuadrupole,
     SyntheticSlits,

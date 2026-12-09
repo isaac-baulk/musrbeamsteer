@@ -351,7 +351,7 @@ def test_three_dimensional_centre_and_curvature():
 
 
 def test_example_requires_real_musr_pvs_and_safe_bounds(monkeypatch):
-    from examples import musr_steering_main as example
+    from musrbeamsteer.bluesky_v1.blueskysteercore import musr_steering_main as example
     valid_pvs = example.PV_DF.copy()
     invalid_pvs = valid_pvs.copy()
     invalid_pvs.loc[invalid_pvs["name"] == "musr_steering_1", "setpoint_pv"] = ""
@@ -377,7 +377,7 @@ def test_example_requires_real_musr_pvs_and_safe_bounds(monkeypatch):
 
 
 def test_synthetic_motors_start_at_initial_position_not_search_guess():
-    from examples import musr_steering_main as example
+    from musrbeamsteer.bluesky_v1.blueskysteercore import musr_steering_main as example
 
     beamline = example._build_synthetic_beamline()
     assert [element.initial_value for element in beamline.elements] == (
@@ -389,7 +389,7 @@ def test_synthetic_motors_start_at_initial_position_not_search_guess():
 
 
 def test_example_optimisation_stage_accepts_group_selector(monkeypatch):
-    from examples import musr_steering_main as example
+    from musrbeamsteer.bluesky_v1.blueskysteercore import musr_steering_main as example
 
     pvs = example.PV_DF.copy()
     pvs["group"] = "combined"
@@ -403,7 +403,7 @@ def test_example_optimisation_stage_accepts_group_selector(monkeypatch):
 
 
 def test_example_validation_accepts_type_selector(monkeypatch):
-    from examples import musr_steering_main as example
+    from musrbeamsteer.bluesky_v1.blueskysteercore import musr_steering_main as example
 
     pvs = example.PV_DF.copy()
     pvs["metric"] = "asym_diff_count_rate"
@@ -413,7 +413,7 @@ def test_example_validation_accepts_type_selector(monkeypatch):
 
 
 def test_stage_selector_matches_group_or_type():
-    from examples import musr_steering_main as example
+    from musrbeamsteer.bluesky_v1.blueskysteercore import musr_steering_main as example
 
     groups = [[1, 3], [1, 3], [2], [3]]
     types = ["steering", "steering", "focusing", "collimation"]

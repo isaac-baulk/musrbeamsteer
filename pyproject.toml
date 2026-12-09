@@ -1,5 +1,5 @@
 [build-system]
-requires = ["setuptools >= 61.0.0"]
+requires = ["setuptools >= 77.0.3"]
 build-backend = "setuptools.build_meta"
 
 [project]
@@ -8,11 +8,11 @@ authors = [{name = "Isaac Baulk"}]
 version = "0.1"
 requires-python = ">= 3.12"
 readme = "README.md"
-description = ""
-license = {text = "BSD-3-Clause"}
+description = "Muon beam steering optimisation tools"
+license = "GPL-3.0-only"
 
 keywords = []
-dependencies = ["matplotlib", "numpy", "pandas", "genie_python", "scipy", "scikit-learn"]
+dependencies = []
 classifiers = []
 
 [project.urls]
@@ -20,7 +20,36 @@ Homepage="https://github.com/isaac-baulk/musrbeamsteer"
 Repository="https://github.com/isaac-baulk/musrbeamsteer.git"
 
 [project.optional-dependencies]
-docs = ["sphinx",
-        "sphinx_rtd_theme",]
-
+bluesky-v1 = [
+    "bluesky",
+    "ibex-bluesky-core",
+    "matplotlib",
+    "numpy",
+    "ophyd-async",
+    "pandas",
+    "pillow",
+    "scikit-learn",
+    "scipy",
+]
+genie-mantid = [
+    "genie_python",
+    "matplotlib",
+    "numpy",
+    "scikit-learn",
+    "scipy",
+]
+docs = ["myst-parser", "sphinx", "sphinx_rtd_theme"]
 test = ["pytest"]
+
+[tool.setuptools]
+packages = [
+    "musrbeamsteer",
+    "musrbeamsteer.bluesky_v1",
+    "musrbeamsteer.bluesky_v1.blueskysteercore",
+    "musrbeamsteer.bluesky_v1.examples",
+    "musrbeamsteer.bluesky_v1.gui",
+    "musrbeamsteer.genie_mantid",
+    "musrbeamsteer.utils",
+    "musrbeamsteer.utils.TT_PCA",
+    "musrbeamsteer.utils.TT_PCA.utils",
+]

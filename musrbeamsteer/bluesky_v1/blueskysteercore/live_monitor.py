@@ -30,12 +30,12 @@ import warnings
 
 import numpy as np
 
-from gp_kg_minimizer import (
+from .gp_kg_minimizer import (
     GPFitWarning, Observation, _fit_gp, _validate_bounds,
     estimate_noise_variance,
 )
-from metrics import _field
-from musr_metrics import _time_binned_asymmetry
+from .metrics import _field
+from .musr_metrics import _time_binned_asymmetry
 
 
 @dataclass(frozen=True)

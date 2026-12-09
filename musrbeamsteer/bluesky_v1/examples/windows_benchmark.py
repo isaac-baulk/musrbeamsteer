@@ -1,14 +1,14 @@
 """
 Windows benchmark for MUSR steering, comparing RunPerPoint and PeriodPerPoint
 
-run with "python -m examples.windows_benchmark"
+run with "python -m musrbeamsteer.bluesky_v1.examples.windows_benchmark"
 
 #1 run benchmark() This will peform 5 runs of each mode and
 report the median and minimum times for each mode.
 
-#2 change __main__ to prepare_cprofile() and run "python -m cProfile -o run_per_point.prof -m examples.windows_benchmark
-#  to profile the run-per-point mode.
-and "python -m cProfile -o period_per_point.prof -m examples.windows_benchmark" to profile the period-per-point mode.
+#2 change __main__ to prepare_cprofile() and run
+# "python -m cProfile -o run_per_point.prof -m musrbeamsteer.bluesky_v1.examples.windows_benchmark"
+# to profile the run-per-point mode. Use "period_per_point.prof" for period-per-point mode.
 
 then use "python -m pstats profile.prof" to view the profile and
 "python -m pstats profile.prof -c" to view the profile sorted by cumulative time.
@@ -18,13 +18,11 @@ It will not explain most time waiting on EPICS, DAE acquisition, or saving. For 
 enable benchmark_acq = True
 """
 
-import sys
-sys.path.insert(0, "../blueskysteercore")
-import musr_steering_main as steering
-
 import time
 import statistics
 from bluesky import RunEngine
+
+from musrbeamsteer.bluesky_v1.blueskysteercore import musr_steering_main as steering
 
 def run_once(period_per_point):
     steering.PERIOD_PER_POINT = period_per_point

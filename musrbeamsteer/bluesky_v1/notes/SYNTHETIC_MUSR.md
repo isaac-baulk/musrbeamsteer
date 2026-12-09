@@ -51,7 +51,7 @@ With the existing `mantid_env` and project installation, from **CMD**:
 ```cmd
 cd /d "C:\Users\musr\Documents\Isaac\musr_beamsteer_bluesky"
 set "PATH=%CD%;%PATH%"
-python -c "from bluesky import RunEngine; from examples.musr_steering_main import make_plan; RE = RunEngine({}); RE(make_plan())"
+python -c "from bluesky import RunEngine; from musrbeamsteer.bluesky_v1.blueskysteercore.musr_steering_main import make_plan; RE = RunEngine({}); RE(make_plan())"
 ```
 
 `set "PATH=%CD%;%PATH%"` is relevant only when a compatible `caRepeater.exe`
@@ -295,7 +295,7 @@ Offline check (doesn't require EPICS/Bluesky or configured PVs):
 
 ```python
 from functools import partial
-from musrbeamsteer.synthetic import generate_synthetic_musr_data
+from musrbeamsteer.bluesky_v1.blueskysteercore.synthetic import generate_synthetic_musr_data
 
 simulate = partial(generate_synthetic_musr_data,
                    bounds=[(-1, 1), (-1, 1)],

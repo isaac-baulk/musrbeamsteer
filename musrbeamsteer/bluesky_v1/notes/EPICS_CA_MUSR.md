@@ -12,7 +12,7 @@ controls team to check the authorised device and network access.
 
 ```
 cd /d C:\Users\musr\Documents\Isaac\musr_beamsteer_bluesky
-python -m pip install -e ".[bluesky]"
+python -m pip install -e ".[bluesky-v1]"
 python -c "import aioca; print('CA client available')"
 ```
 
@@ -32,7 +32,7 @@ movement tolerances. **WARNING:** The synthetic acquisition produces fake
 DAE data, but still commands real magnet movement.
 
 ```
-python -c "from bluesky import RunEngine; from examples.musr_steering_synthetic import make_plan; RE = RunEngine({}); RE(make_plan())"
+python -m musrbeamsteer.bluesky_v1.examples.windows_test
 ```
 
 If the gateway still denies writes, do not attempt to work around those

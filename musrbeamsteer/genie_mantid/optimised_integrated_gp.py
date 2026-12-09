@@ -5,7 +5,7 @@ TEST_MODE is enabled, the acquisition callback selects the nearest
 available dummy Nexus run and copies it into the normal input directory so
 the rest of the reduction and optimisation pipeline remains unchanged.
 
-run with python -m musrbeamsteer.genie-mantid.optimised_integrated_gp
+run with python -m musrbeamsteer.genie_mantid.optimised_integrated_gp
 """
 
 import os

@@ -29,7 +29,7 @@ The configured PV names are retained as metadata, while `safe_bounds` are
 enforced before each move:
 
 ```python
-from blueskysteercore.synthetic import SyntheticMotor
+from musrbeamsteer.bluesky_v1.blueskysteercore.synthetic import SyntheticMotor
 
 motor_config = SyntheticMotor(
     name="MUSR_STEER_1",
@@ -103,7 +103,7 @@ other metrics that depend on all acquired points.
   deliberately explicit `YOUR_...` placeholders rather than invented fields.
 - On failure the plan attempts to restore starting motor positions; this cannot
   substitute for beamline interlocks, limits, or an emergency stop.
-- Run `python -m pytest tests/test_metrics.py tests/test_bluesky_integration.py`.
+- From the repository root, run `python -m pytest musrbeamsteer/bluesky_v1/tests/test_metrics.py musrbeamsteer/bluesky_v1/tests/test_bluesky_integration.py`.
 
 ## GP warning recovery: automatic random exploration
 
@@ -155,7 +155,7 @@ The random sequence is reproducible for a fixed `random_state` and history.
 For tests, run:
 
 ```bash
-python -m pytest -q tests/test_metrics.py tests/test_bluesky_integration.py tests/test_gp_warning_recovery.py
+python -m pytest -q musrbeamsteer/bluesky_v1/tests/test_metrics.py musrbeamsteer/bluesky_v1/tests/test_bluesky_integration.py musrbeamsteer/bluesky_v1/tests/test_gp_warning_recovery.py
 ```
 
 Even if the KG fit is warning-free and suggests convergence, the final-model

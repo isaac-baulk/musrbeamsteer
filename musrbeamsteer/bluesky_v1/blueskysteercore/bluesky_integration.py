@@ -18,7 +18,7 @@ from typing import Any
 
 import numpy as np
 
-from gp_kg_minimizer import (
+from .gp_kg_minimizer import (
     Observation, SearchResult, _validate_bounds, _validate_minimum_step_sizes,
     _validate_precisions, _validate_coordinate, _round_coordinate,
     default_initial_coordinates,
@@ -314,4 +314,4 @@ def minimize_plan(
 
 # Backwards compatibility with the original example.
 beam_steering_plan = minimize_plan
-from acquisition import make_ibex_dae_acquire, make_bluesky_acquire
+from .acquisition import make_ibex_dae_acquire, make_bluesky_acquire

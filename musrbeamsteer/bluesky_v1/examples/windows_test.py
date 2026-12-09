@@ -2,7 +2,7 @@
 
 Run from the repository root::
 
-    python -m examples.windows_test
+    python -m musrbeamsteer.bluesky_v1.examples.windows_test
 
 This imports the package module correctly when launched with ``-m`` and then
 runs the configured Bluesky plan.
@@ -10,9 +10,8 @@ runs the configured Bluesky plan.
 from __future__ import annotations
 
 import os
-import sys
-sys.path.insert(0, "../blueskysteercore")
-import musr_steering_main as steering
+
+from musrbeamsteer.bluesky_v1.blueskysteercore import musr_steering_main as steering
 
 
 def main():

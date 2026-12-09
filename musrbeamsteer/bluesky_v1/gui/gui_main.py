@@ -3,7 +3,6 @@ import matplotlib
 matplotlib.use("Agg")
 
 from numpy import var
-sys.path.insert(0, "../blueskysteercore")
 
 import math
 import os
@@ -17,8 +16,8 @@ from tkinter import ttk, filedialog, messagebox, scrolledtext
 from PIL import Image, ImageTk
 import ast
 import pandas as pd
-from isis_dae import AcquisitionDuration
-from musr_steering_main import (
+from musrbeamsteer.bluesky_v1.blueskysteercore.isis_dae import AcquisitionDuration
+from musrbeamsteer.bluesky_v1.blueskysteercore.musr_steering_main import (
     LivePlotConfig,
     MetricConfig,
     SteeringConfig,

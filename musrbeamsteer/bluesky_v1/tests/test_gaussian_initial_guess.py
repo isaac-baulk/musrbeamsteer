@@ -5,7 +5,7 @@ import numpy as np
 import pytest
 
 from ..blueskysteercore.gp_kg_minimizer import gaussian_initial_coordinates
-from examples import musr_steering_main as example
+from musrbeamsteer.bluesky_v1.blueskysteercore import musr_steering_main as example
 
 BOUNDS = ((-0.5, 0.5), (-1.5, 1.5))
 
