@@ -574,37 +574,19 @@ def make_plan(config: SteeringConfig | None = None):
     def plan():
         yield from ensure_connected(*connected_devices, timeout=90)
 
-        collimation_initial_moves = [
+        #move motors to initial positions
+        initial_moves= [
             item
             for row, motor in zip(rows, motors)
-            if row.type == "collimation"
             for item in (motor, float(row.initial_position))
         ]
-        if collimation_initial_moves:
-            print("Moving collimation motors to configured initial positions...")
-            yield from bps.mv(*collimation_initial_moves)
-            collimation_settle = max(
-                (row.settle_seconds for row in rows if row.type == "collimation"),
-                default=0.0,
-            )
-            if collimation_settle:
-                yield from bps.sleep(collimation_settle)
 
-        other_initial_moves = [
-            item
-            for row, motor in zip(rows, motors)
-            if row.type != "collimation"
-            for item in (motor, float(row.initial_position))
-        ]
-        if other_initial_moves:
-            print("Moving other motors to configured initial positions...")
-            yield from bps.mv(*other_initial_moves)
-            other_settle = max(
-                (row.settle_seconds for row in rows if row.type != "collimation"),
-                default=0.0,
-            )
-            if other_settle:
-                yield from bps.sleep(other_settle)
+        if initial_moves:
+            print("Moving motors to configured initial positions...")
+            yield from bps.mv(*initial_moves)
+            settle_seconds = max(row.settle_seconds for row in rows)
+            if settle_seconds:
+                yield from bps.sleep(settle_seconds)
 
         if dae is not None and cfg.period_per_point:
             yield from bps.stage(dae)
