@@ -48,7 +48,7 @@ class SteeringConfigGUI(tk.Tk):
     def __init__(self) -> None:
         super().__init__()
         self.title("MUSR Automated Beam Steering Config")
-        self.geometry("820x620")
+        self.geometry("1100x800")
         self.result_config: dict | None = None
 
         self._init_vars()
@@ -591,6 +591,8 @@ class SteeringConfigGUI(tk.Tk):
             finally:
                 self._re = None
                 self._re_loop = None
+                loop.call_soon_threadsafe(loop.stop)
+                re._th.join()
                 loop.close()
                 sys.stdout, sys.stderr = orig_stdout, orig_stderr
                 self.after(0, self._on_run_finished)
@@ -632,27 +634,28 @@ class QueueStream:
 
 
 class RunMonitorTab(ttk.Frame):
-    """Side-by-side live PNG plot and scrolling console output."""
+    """Stacked live PNG plot and scrolling console output."""
     def __init__(self, parent: tk.Widget, poll_ms: int = 250) -> None:
         super().__init__(parent, padding=8)
         self.poll_ms = poll_ms
         self.image_path: str | None = None
         self._last_mtime = 0.0
         self._photo = None
+        self._source_image: Image.Image | None = None
         self._polling = False
         self.log_queue: queue.Queue[str] = queue.Queue()
 
-        # Resizable split pane: Live Plot (left) | Console Output (right)
-        paned = ttk.PanedWindow(self, orient="horizontal")
+        # Resizable split pane: Live Plot (top) | Console Output (bottom)
+        paned = ttk.PanedWindow(self, orient="vertical")
         paned.pack(fill="both", expand=True)
 
-        # Left pane: Live Plot
+        # Top pane: Live Plot
         plot_frame = ttk.LabelFrame(paned, text="Live Plot", padding=6)
         self.img_label = ttk.Label(plot_frame, text="Waiting for first plot update...", anchor="center")
         self.img_label.pack(fill="both", expand=True)
-        paned.add(plot_frame, weight=3)
+        paned.add(plot_frame, weight=4)
 
-        # Right pane: Console Output
+        # Bottom pane: Console Output
         console_frame = ttk.LabelFrame(paned, text="Console Output", padding=6)
         self.console = scrolledtext.ScrolledText(
             console_frame,
@@ -660,12 +663,14 @@ class RunMonitorTab(ttk.Frame):
             state="disabled",
             font=("Consolas", 9),
             width=45,
+            height=5,
         )
         self.console.pack(fill="both", expand=True)
 
         clear_btn = ttk.Button(console_frame, text="Clear Console", command=self.clear_console)
         clear_btn.pack(anchor="e", pady=(6, 0))
-        paned.add(console_frame, weight=2)
+        paned.add(console_frame, weight=1)
+        self.img_label.bind("<Configure>", self._on_image_label_resize)
 
     def clear_console(self) -> None:
         self.console.configure(state="normal")
@@ -682,6 +687,7 @@ class RunMonitorTab(ttk.Frame):
         self.image_path = image_path
         self._last_mtime = 0.0
         self._photo = None
+        self._source_image = None
         self.img_label.configure(
             image="",
             text="Waiting for first plot update..." if image_path else "Live plotting disabled for this run.",
@@ -712,6 +718,22 @@ class RunMonitorTab(ttk.Frame):
         if chunks:
             self.append_text("".join(chunks))
 
+    def _on_image_label_resize(self, _event: tk.Event) -> None:
+        self._render_image()
+
+    def _render_image(self) -> None:
+        if self._source_image is None:
+            return
+        max_w = self.img_label.winfo_width() - 12
+        max_h = self.img_label.winfo_height() - 12
+        if max_w <= 0 or max_h <= 0:
+            return
+
+        img = self._source_image.copy()
+        img.thumbnail((max_w, max_h))
+        self._photo = ImageTk.PhotoImage(img)
+        self.img_label.configure(image=self._photo, text="")
+
     def _poll_image(self) -> None:
         if not self.image_path or not os.path.exists(self.image_path):
             return
@@ -719,13 +741,9 @@ class RunMonitorTab(ttk.Frame):
         if mtime <= self._last_mtime:
             return
         try:
-            img = Image.open(self.image_path)
-            # Fit inside the current label dimensions (with sensible fallback)
-            max_w = max(self.img_label.winfo_width() - 12, 480)
-            max_h = max(self.img_label.winfo_height() - 12, 360)
-            img.thumbnail((max_w, max_h))
-            self._photo = ImageTk.PhotoImage(img)
-            self.img_label.configure(image=self._photo, text="")
+            with Image.open(self.image_path) as img:
+                self._source_image = img.copy()
+            self._render_image()
             self._last_mtime = mtime
         except OSError:
             # File may still be mid-write; retry on the next poll tick

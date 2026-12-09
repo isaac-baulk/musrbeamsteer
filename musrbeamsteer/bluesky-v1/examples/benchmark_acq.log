@@ -1,0 +1,4 @@
+{"timestamp": 1796811830.050781, "event": "benchmark_run", "test": "run_once", "period_per_point": false, "elapsed_seconds": 83.16765299998224}
+{"timestamp": 1796811830.051784, "event": "benchmark_result", "test": "prepare_cprofile", "period_per_point": false, "elapsed_seconds": 83.16765299998224}
+{"timestamp": 1796812063.5767765, "event": "benchmark_run", "test": "run_once", "period_per_point": false, "elapsed_seconds": 89.39782189996913}
+{"timestamp": 1796812063.5777774, "event": "benchmark_result", "test": "prepare_cprofile", "period_per_point": false, "elapsed_seconds": 89.39782189996913}

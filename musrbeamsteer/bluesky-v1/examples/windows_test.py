@@ -12,7 +12,7 @@ from __future__ import annotations
 import os
 import sys
 sys.path.insert(0, "../blueskysteercore")
-import blueskysteercore.musr_steering_main as steering
+import musr_steering_main as steering
 
 
 def main():

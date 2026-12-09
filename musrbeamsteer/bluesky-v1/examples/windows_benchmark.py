@@ -6,7 +6,8 @@ run with "python -m examples.windows_benchmark"
 #1 run benchmark() This will peform 5 runs of each mode and
 report the median and minimum times for each mode.
 
-#2 change __main__ to prepare_cprofile() and run "python -m cProfile -o run_per_point.prof -m examples.windows_benchmark" to profile the run-per-point mode.
+#2 change __main__ to prepare_cprofile() and run "python -m cProfile -o run_per_point.prof -m examples.windows_benchmark
+#  to profile the run-per-point mode.
 and "python -m cProfile -o period_per_point.prof -m examples.windows_benchmark" to profile the period-per-point mode.
 
 then use "python -m pstats profile.prof" to view the profile and
@@ -17,11 +18,12 @@ It will not explain most time waiting on EPICS, DAE acquisition, or saving. For 
 enable benchmark_acq = True
 """
 
-
+import sys
+sys.path.insert(0, "../blueskysteercore")
+import musr_steering_main as steering
 
 import time
 import statistics
-import musr_steering_main as steering
 from bluesky import RunEngine
 
 def run_once(period_per_point):
@@ -66,5 +68,5 @@ def prepare_cprofile():
 
 if __name__ == "__main__":
     #benchmark_ppp_rpp() #uncomment to get a quick benchmark of both modes
-    #prepare_cprofile()  # uncomment to run a single mode for profiling. will not measure time spent waiting on EPICS, DAE acquisition, or saving.
+    prepare_cprofile()  # uncomment to run a single mode for profiling. will not measure time spent waiting on EPICS, DAE acquisition, or saving.
     pass
