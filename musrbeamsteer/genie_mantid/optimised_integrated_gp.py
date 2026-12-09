@@ -768,7 +768,7 @@ def show_progress(
 
     Parameters
     ----------
-    observations : Sequence[Observation]
+    observations : sequence of optimiser observations
         Optimizer observations to display.
     estimated_noise_std : float | None
         Current estimated measurement noise, if available.

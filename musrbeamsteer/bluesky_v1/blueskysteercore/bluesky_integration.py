@@ -1,6 +1,7 @@
 """Bluesky N-dimensional experimental minimisation.
 
 The optimiser and the acquisition/reduction systems are deliberately separate:
+
 * ``minimize_plan`` owns RunEngine-compatible device moves and optimisation.
 * ``acquire`` is a user-provided Bluesky plan returning a measurement record.
 * ``extract_metrics`` recalculates one scalar per *all* measurements; this is

@@ -6,8 +6,13 @@
 # -- Project information -----------------------------------------------------
 # https://www.sphinx-doc.org/en/master/usage/configuration.html#project-information
 
-import musrbeamsteer
+import sys
+from pathlib import Path
 from datetime import date
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
+
+import musrbeamsteer
 
 project = 'musrbeamsteer'
 copyright = f'{date.today().year}, {musrbeamsteer.__author__}'
@@ -29,11 +34,16 @@ templates_path = ['_templates']
 exclude_patterns = []
 
 apidoc_modules = [
-    {"path": "../../musrbeamsteer",
-     "destination": "api",}
+    {
+        "path": "../../musrbeamsteer",
+        "destination": "api",
+        "exclude_patterns": ["../../musrbeamsteer/bluesky_v1/tests"],
+    }
 ]
 
 autodoc_typehints = 'both'
+autodoc_typehints_format = 'fully-qualified'
+autodoc_mock_imports = ["genie_python", "mantid"]
 
 # -- Options for HTML output -------------------------------------------------
 # https://www.sphinx-doc.org/en/master/usage/configuration.html#options-for-html-output

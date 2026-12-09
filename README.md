@@ -1,6 +1,6 @@
-## MuSR Beam Steering
+# MuSR Beam Steering
 
-![image](resources/GM-steer.png)
+![MuSR beam steering](https://raw.githubusercontent.com/isaac-baulk/musrbeamsteer/main/resources/GM-steer.png)
 
 Program to automatically steer beam onto sample in MuSR. This code has capabilities to be generalised to a wide range of settings where various PVs must be scanned over and a certain metric should be minimised.
 
@@ -83,4 +83,4 @@ Docs are a bit of a WIP but can be found at <https://isaac-baulk.github.io/musrb
 
 ## License
 
-This project is licensed under the GNU General Public License v3.0 (GPLv3) - see the [LICENSE](LICENSE) file for details. 
+This project is licensed under the GNU General Public License v3.0 (GPLv3) - see the [LICENSE](https://github.com/isaac-baulk/musrbeamsteer/blob/main/LICENSE) file for details.

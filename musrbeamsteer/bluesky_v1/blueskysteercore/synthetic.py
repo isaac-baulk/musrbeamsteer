@@ -1,6 +1,7 @@
 """Beam-off MUSR-like histograms for N-dimensional Bluesky experiments.
 
 Provides:
+
 * Soft Ophyd Async device configurations (``SyntheticMotor``,
   ``SyntheticSteering``, ``SyntheticQuadrupole``, ``SyntheticSlits``) that
   build in-memory setpoint/readback devices without connecting to EPICS.
