@@ -8,6 +8,7 @@ from ..blueskysteercore.gp_kg_minimizer import gaussian_initial_coordinates
 from musrbeamsteer.bluesky_v1.blueskysteercore import musr_steering_main as example
 
 BOUNDS = ((-0.5, 0.5), (-1.5, 1.5))
+STEERING_OFFSETS = {"musr_steering_1": 0.4, "musr_steering_2": 0.4}
 
 
 def test_real_musr_example_configuration_matches_operator_values():
@@ -58,59 +59,84 @@ def test_warm_start_is_first_point_and_may_be_at_safe_bound():
                for point in points[1:])
 
 
-def test_steering_stage_uses_safe_center_and_shoulder_grid():
+def test_steering_stage_uses_five_point_cross_at_initial_guess():
     points = example._initial_coordinates_for_stage(
         ["musr_steering_1", "musr_steering_2"],
         BOUNDS,
         [0.0, 0.0],
         [3, 3],
+        edge_margin_fraction=0.1,
+        steering_offsets=STEERING_OFFSETS,
         random_state=2026,
-        use_steering_grid=True,
+        use_steering_cross=True,
     )
     expected = {
-        (x, y)
-        for x in (-0.4, 0.0, 0.4)
-        for y in (-0.4, 0.0, 0.4)
+        (0.0, 0.0),
+        (-0.4, 0.0),
+        (0.4, 0.0),
+        (0.0, -0.4),
+        (0.0, 0.4),
     }
-    assert len(points) == 9
+    assert len(points) == 5
     assert np.array_equal(points[0], [0.0, 0.0])
     assert {tuple(point) for point in points} == expected
     assert all(
-        -0.4 <= point[0] <= 0.4 and -1.2 <= point[1] <= 1.2
+        -0.5 <= point[0] <= 0.5 and -1.5 <= point[1] <= 1.5
         for point in points
     )
 
 
-def test_steering_grid_retains_warm_start_near_safe_bound():
+def test_steering_cross_shrinks_offsets_near_safe_bound():
     points = example._initial_coordinates_for_stage(
         ["musr_steering_1", "musr_steering_2"],
         BOUNDS,
         [0.45, 0.0],
         [3, 3],
+        edge_margin_fraction=0.1,
+        steering_offsets=STEERING_OFFSETS,
         random_state=2026,
-        use_steering_grid=True,
+        use_steering_cross=True,
     )
     assert np.array_equal(points[0], [0.45, 0.0])
-    assert len(points) == 10
-    assert all(
-        -0.4 <= point[0] <= 0.4 and -1.2 <= point[1] <= 1.2
-        for point in points[1:]
-    )
+    assert len(points) == 5
+    assert {tuple(point) for point in points} == {
+        (0.45, 0.0),
+        (0.4, 0.0),
+        (0.5, 0.0),
+        (0.45, -0.4),
+        (0.45, 0.4),
+    }
 
 
-def test_steering_grid_shortens_shoulder_at_initial_margin():
+def test_steering_cross_shrinks_offsets_symmetrically_to_bounds():
     points = example._initial_coordinates_for_stage(
         ["musr_steering_1", "musr_steering_2"],
         BOUNDS,
         [0.35, 0.0],
         [3, 3],
+        edge_margin_fraction=0.1,
+        steering_offsets=STEERING_OFFSETS,
         random_state=2026,
-        use_steering_grid=True,
+        use_steering_cross=True,
     )
     x_levels = sorted({point[0] for point in points})
-    assert len(points) == 9
-    assert x_levels == [-0.05, 0.35, 0.4]
+    assert len(points) == 5
+    assert x_levels == [0.2, 0.35, 0.5]
     assert np.array_equal(points[0], [0.35, 0.0])
+
+
+def test_steering_cross_requires_room_for_distinct_points():
+    with pytest.raises(ValueError, match="five-point steering cross"):
+        example._initial_coordinates_for_stage(
+            ["musr_steering_1", "musr_steering_2"],
+            BOUNDS,
+            [0.5, 0.0],
+            [3, 3],
+            edge_margin_fraction=0.1,
+            steering_offsets=STEERING_OFFSETS,
+            random_state=2026,
+            use_steering_cross=True,
+        )
 
 
 def test_other_stages_keep_gaussian_initial_design():
@@ -119,24 +145,35 @@ def test_other_stages_keep_gaussian_initial_design():
         BOUNDS,
         [0.1, -0.3],
         [3, 3],
+        edge_margin_fraction=0.1,
+        steering_offsets=STEERING_OFFSETS,
         random_state=2026,
-        use_steering_grid=False,
+        use_steering_cross=False,
     )
     assert len(points) == 5
     assert np.array_equal(points[0], [0.1, -0.3])
 
 
-def test_repeated_steering_stage_uses_gaussian_design():
+def test_repeated_steering_stage_uses_cross_at_best_measured_center():
     points = example._initial_coordinates_for_stage(
         ["musr_steering_1", "musr_steering_2"],
         BOUNDS,
         [0.1, -0.3],
         [3, 3],
+        edge_margin_fraction=0.1,
+        steering_offsets=STEERING_OFFSETS,
         random_state=2026,
-        use_steering_grid=False,
+        use_steering_cross=True,
     )
     assert len(points) == 5
     assert np.array_equal(points[0], [0.1, -0.3])
+    assert {tuple(point) for point in points} == {
+        (0.1, -0.3),
+        (-0.3, -0.3),
+        (0.5, -0.3),
+        (0.1, -0.7),
+        (0.1, 0.1),
+    }
 
 
 def test_n_dimensional_samples_follow_nearest_edge_over_three():

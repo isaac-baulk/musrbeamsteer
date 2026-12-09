@@ -344,109 +344,90 @@ def _stage_indices_for_selector(
     return [index for index, pv_type in enumerate(types) if pv_type == selector]
 
 
-def _steering_grid_initial_coordinates(
+def _steering_cross_initial_coordinates(
     bounds: Sequence[Sequence[float]],
-    initial_guess: Sequence[float],
+    center: Sequence[float],
     offsets: Sequence[float],
     precisions: Sequence[int],
-    edge_margin_fraction: float,
 ) -> list[np.ndarray]:
-    """Make a safe 3x3 steering design around the warm-start coordinate."""
+    """Make a five-point steering cross, shrinking offsets to fit safe bounds."""
     bounds_array = np.asarray(bounds, dtype=float)
-    guess = np.asarray(initial_guess, dtype=float)
-    shoulder_offsets = np.asarray(offsets, dtype=float)
+    center_array = np.asarray(center, dtype=float)
+    requested_offsets = np.asarray(offsets, dtype=float)
     digits = np.asarray(precisions)
     if (
         bounds_array.shape != (2, 2)
-        or guess.shape != (2,)
-        or shoulder_offsets.shape != (2,)
+        or center_array.shape != (2,)
+        or requested_offsets.shape != (2,)
         or digits.shape != (2,)
         or not np.all(np.isfinite(bounds_array))
-        or not np.all(np.isfinite(guess))
-        or not np.all(np.isfinite(shoulder_offsets))
+        or not np.all(np.isfinite(center_array))
+        or not np.all(np.isfinite(requested_offsets))
+        or not np.all(np.isfinite(digits))
         or np.any(bounds_array[:, 0] >= bounds_array[:, 1])
-        or np.any(shoulder_offsets <= 0)
+        or np.any(requested_offsets <= 0)
         or np.any(digits < 0)
         or np.any(digits != digits.astype(int))
         or not np.all(
-            (bounds_array[:, 0] <= guess) & (guess <= bounds_array[:, 1])
+            (bounds_array[:, 0] <= center_array)
+            & (center_array <= bounds_array[:, 1])
         )
-        or not 0 <= edge_margin_fraction < 0.5
     ):
-        raise ValueError("Invalid bounds, center, offsets, precisions, or edge margin")
+        raise ValueError("Invalid steering bounds, center, offsets, or precisions")
 
-    spans = bounds_array[:, 1] - bounds_array[:, 0]
-    interior_lower = bounds_array[:, 0] + edge_margin_fraction * spans
-    interior_upper = bounds_array[:, 1] - edge_margin_fraction * spans
-    interior_width = interior_upper - interior_lower
-    if np.any(2 * shoulder_offsets > interior_width + 1e-12):
-        raise ValueError("Steering offsets must fit within the initial-design margin")
+    digits = digits.astype(int)
 
-    levels: list[list[float]] = []
-    for axis in range(2):
-        center = guess[axis]
-        lower = interior_lower[axis]
-        upper = interior_upper[axis]
-        offset = shoulder_offsets[axis]
-        if center < lower or center > upper:
-            grid_center = float(np.clip(center, lower + offset, upper - offset))
-            axis_levels = [grid_center - offset, grid_center, grid_center + offset]
-        else:
-            left = max(lower, center - offset)
-            right = min(upper, center + offset)
-            if left < center < right:
-                axis_levels = [left, center, right]
-            elif center <= lower:
-                step = min(offset, (upper - center) / 2)
-                axis_levels = [center, center + step, center + 2 * step]
-            else:
-                step = min(offset, (center - lower) / 2)
-                axis_levels = [center - 2 * step, center - step, center]
-        rounded_levels = [
-            float(np.round(value, int(digits[axis]))) for value in axis_levels
-        ]
-        if len(set(rounded_levels)) != 3:
-            raise ValueError(
-                "Steering offsets must remain distinct at the configured precision"
-            )
-        if any(
-            value < lower - 1e-12 or value > upper + 1e-12
-            for value in rounded_levels
-        ):
-            raise ValueError("Rounded steering grid falls outside the initial margin")
-        levels.append(rounded_levels)
+    def round_coordinate(coordinate: Sequence[float]) -> np.ndarray:
+        return np.asarray(
+            [
+                np.round(value, int(digits[axis]))
+                for axis, value in enumerate(coordinate)
+            ],
+            dtype=float,
+        )
 
-    x_low, x_center, x_high = levels[0]
-    y_low, y_center, y_high = levels[1]
-    grid = [
-        [x_center, y_center],
-        [x_low, y_center],
-        [x_high, y_center],
-        [x_center, y_low],
-        [x_center, y_high],
-        [x_low, y_low],
-        [x_low, y_high],
-        [x_high, y_low],
-        [x_high, y_high],
-    ]
-
-    start = [
-        float(np.round(value, int(digits[axis])))
-        for axis, value in enumerate(guess)
-    ]
+    center_array = round_coordinate(center_array)
     if not np.all(
-        (bounds_array[:, 0] <= start) & (start <= bounds_array[:, 1])
+        (bounds_array[:, 0] <= center_array)
+        & (center_array <= bounds_array[:, 1])
     ):
-        raise ValueError("Rounded steering warm-start falls outside safe bounds")
-    points = [np.asarray(start, dtype=float)]
-    seen = {tuple(start)}
-    for coordinate in grid:
-        key = tuple(coordinate)
-        if key not in seen:
-            seen.add(key)
-            points.append(np.asarray(coordinate, dtype=float))
-    if len(seen) < 9:
-        raise ValueError("Steering grid contains duplicate coordinates")
+        raise ValueError("Rounded steering center falls outside safe bounds")
+
+    clearance = np.minimum(
+        center_array - bounds_array[:, 0],
+        bounds_array[:, 1] - center_array,
+    )
+    offsets_array = np.minimum(requested_offsets, clearance)
+    precision_scale = np.power(10.0, digits)
+    scaled_offsets = offsets_array * precision_scale
+    scaled_offsets += (
+        np.finfo(float).eps * np.maximum(1.0, np.abs(scaled_offsets)) * 8
+    )
+    offsets_array = np.floor(scaled_offsets) / precision_scale
+    if np.any(offsets_array <= 0):
+        raise ValueError(
+            "Cannot form a five-point steering cross at this center and precision"
+        )
+
+    dx, dy = offsets_array
+    points = [
+        center_array,
+        center_array + [-dx, 0.0],
+        center_array + [dx, 0.0],
+        center_array + [0.0, -dy],
+        center_array + [0.0, dy],
+    ]
+    points = [round_coordinate(point) for point in points]
+    if len({tuple(point) for point in points}) != 5:
+        raise ValueError(
+            "Steering offsets must remain distinct at the configured precision"
+        )
+    if any(
+        np.any(point < bounds_array[:, 0])
+        or np.any(point > bounds_array[:, 1])
+        for point in points
+    ):
+        raise ValueError("Rounded steering cross falls outside safe bounds")
     return points
 
 
@@ -459,14 +440,14 @@ def _initial_coordinates_for_stage(
     edge_margin_fraction: float,
     steering_offsets: Mapping[str, float],
     random_state: int,
-    use_steering_grid: bool,
+    use_steering_cross: bool,
 ) -> list[np.ndarray]:
-    if use_steering_grid and len(motor_names) == 2 and all(
+    if use_steering_cross and len(motor_names) == 2 and all(
         name in steering_offsets for name in motor_names
     ):
         offsets = [steering_offsets[name] for name in motor_names]
-        return _steering_grid_initial_coordinates(
-            bounds, initial_center, offsets, precisions, edge_margin_fraction
+        return _steering_cross_initial_coordinates(
+            bounds, initial_center, offsets, precisions
         )
     return gaussian_initial_coordinates(
         bounds,
@@ -614,8 +595,8 @@ def make_plan(config: SteeringConfig | None = None):
                     edge_margin_fraction=cfg.initial_edge_margin_fraction,
                     steering_offsets=cfg.steering_initial_design_offsets,
                     random_state=cfg.random_seed + stage_number,
-                    use_steering_grid=not any(
-                        index in optimised_indices for index in indices
+                    use_steering_cross=all(
+                        rows[index].type == "steering" for index in indices
                     ),
                 )
                 required_initial = len(initial_points) + cfg.initial_repeats - 1

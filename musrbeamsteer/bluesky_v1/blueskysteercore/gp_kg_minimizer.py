@@ -702,7 +702,7 @@ def _fit_gp(
         ConstantKernel(1.0, constant_value_bounds=(1e-6, 1e3))
         * Matern(
             length_scale=np.full(dimension, 0.3),
-            length_scale_bounds=(0.05, 5.0),
+            length_scale_bounds=(0.05, 20.0),
             nu=1.5,
         )
         + WhiteKernel(

@@ -180,8 +180,6 @@ def minimize_plan(
         if progress_callback is not None:
             progress_callback(observations, noise)
         if verbose:
-            current = observations[-1]
-            print(f"{len(observations):3d}: x={current.coordinate}, metric={current.metric:.8g}, noise={noise}")
             if noise is not None:
                 if verbose >= 2:
                     _print_minimum_estimate(
@@ -195,19 +193,29 @@ def minimize_plan(
     try:
         n_initial = min(max_measurements, len(starts) + initial_repeats - 1)
         for i, x in enumerate(starts):
-            for _ in range(initial_repeats if i == 0 else 1):
-                if len(observations) >= max_measurements:
-                    break
-                yield from acquire_one(x)
-                if verbose and len(observations) < n_initial:
-                    print(
-                        f"{len(observations):3d}: x={np.array2string(x, precision=6)}, "
-                        "estimated minimum pending (collecting initial design)"
-                    )
+            yield from acquire_one(x)
+            if verbose and len(observations) < n_initial:
+                print(
+                    f"{len(observations):3d}: x={np.array2string(x, precision=6)}, "
+                    "estimated minimum pending (collecting initial design)"
+                )
             if len(observations) >= max_measurements:
                 break
 
         recalculate(first_set=True)
+        best_measured = min(observations, key=lambda o: o.metric)
+        if verbose:
+            print(
+                f"Best measured from initial set: x={best_measured.coordinate}, "
+                f"metric={best_measured.metric:.8g}"
+            )
+
+        # repeat the best measured point to estimate noise variance, if requested
+        for i in range(initial_repeats - 1):
+            yield from acquire_one(best_measured.coordinate)
+
+        _recompute_all_metrics(observations, extract_metrics)
+
         initial_noise_std = math.sqrt(estimate_noise_variance(observations))
         if accuracy_noise_multiplier is not None:
             accuracy_threshold = accuracy_noise_multiplier * initial_noise_std
