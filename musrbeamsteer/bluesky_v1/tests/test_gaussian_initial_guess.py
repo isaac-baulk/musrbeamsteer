@@ -68,7 +68,7 @@ def test_steering_stage_uses_five_point_cross_at_initial_guess():
         edge_margin_fraction=0.1,
         steering_offsets=STEERING_OFFSETS,
         random_state=2026,
-        use_steering_cross=True,
+        initial_shape="cross",
     )
     expected = {
         (0.0, 0.0),
@@ -86,6 +86,83 @@ def test_steering_stage_uses_five_point_cross_at_initial_guess():
     )
 
 
+def test_steering_grid_initial_design_has_nine_points():
+    points = example._initial_coordinates_for_stage(
+        ["musr_steering_1", "musr_steering_2"],
+        BOUNDS,
+        [0.0, -0.3],
+        [3, 3],
+        edge_margin_fraction=0.1,
+        steering_offsets=STEERING_OFFSETS,
+        random_state=2026,
+        initial_shape="grid",
+    )
+    expected = {
+        (x, y)
+        for x in (-0.4, 0.0, 0.4)
+        for y in (-0.7, -0.3, 0.1)
+    }
+    assert len(points) == 9
+    assert np.array_equal(points[0], [0.0, -0.3])
+    assert {tuple(point) for point in points} == expected
+
+
+def test_default_first_steering_stage_uses_grid():
+    config = example.SteeringConfig()
+    config.validate()
+    assert config.optimisation_stages[0] == (
+        "steering",
+        1.0,
+        "grid",
+    )
+
+
+def test_legacy_stage_without_shape_remains_valid():
+    example.SteeringConfig(
+        optimisation_stages=(("steering", 1.0),)
+    ).validate()
+
+
+def test_optimisation_stage_rejects_unknown_initial_shape():
+    config = example.SteeringConfig(
+        optimisation_stages=(("steering", 1.0, "spiral"),)
+    )
+    with pytest.raises(ValueError, match="Invalid initial coordinate shape"):
+        config.validate()
+
+
+def test_grid_shape_requires_two_steering_motors():
+    config = example.SteeringConfig(
+        optimisation_stages=(("focusing", 1.0, "grid"),)
+    )
+    with pytest.raises(ValueError, match="exactly two steering motors"):
+        config.validate()
+
+
+def test_focusing_stage_accepts_cross_with_quarter_range_offsets():
+    example.SteeringConfig(
+        optimisation_stages=(("focusing", 1.0, "cross"),)
+    ).validate()
+    points = example._initial_coordinates_for_stage(
+        ["focus_x", "focus_y"],
+        BOUNDS,
+        [0.0, -0.3],
+        [3, 3],
+        edge_margin_fraction=0.1,
+        steering_offsets=STEERING_OFFSETS,
+        random_state=2026,
+        initial_shape="cross",
+    )
+    assert len(points) == 5
+    assert {tuple(point) for point in points} == {
+        (0.0, -0.3),
+        (-0.25, -0.3),
+        (0.25, -0.3),
+        (0.0, -1.05),
+        (0.0, 0.45),
+    }
+
+
 def test_steering_cross_shrinks_offsets_near_safe_bound():
     points = example._initial_coordinates_for_stage(
         ["musr_steering_1", "musr_steering_2"],
@@ -95,7 +172,7 @@ def test_steering_cross_shrinks_offsets_near_safe_bound():
         edge_margin_fraction=0.1,
         steering_offsets=STEERING_OFFSETS,
         random_state=2026,
-        use_steering_cross=True,
+        initial_shape="cross",
     )
     assert np.array_equal(points[0], [0.45, 0.0])
     assert len(points) == 5
@@ -117,7 +194,7 @@ def test_steering_cross_shrinks_offsets_symmetrically_to_bounds():
         edge_margin_fraction=0.1,
         steering_offsets=STEERING_OFFSETS,
         random_state=2026,
-        use_steering_cross=True,
+        initial_shape="cross",
     )
     x_levels = sorted({point[0] for point in points})
     assert len(points) == 5
@@ -126,7 +203,7 @@ def test_steering_cross_shrinks_offsets_symmetrically_to_bounds():
 
 
 def test_steering_cross_requires_room_for_distinct_points():
-    with pytest.raises(ValueError, match="five-point steering cross"):
+    with pytest.raises(ValueError, match="five-point cross"):
         example._initial_coordinates_for_stage(
             ["musr_steering_1", "musr_steering_2"],
             BOUNDS,
@@ -135,7 +212,7 @@ def test_steering_cross_requires_room_for_distinct_points():
             edge_margin_fraction=0.1,
             steering_offsets=STEERING_OFFSETS,
             random_state=2026,
-            use_steering_cross=True,
+            initial_shape="cross",
         )
 
 
@@ -148,7 +225,7 @@ def test_other_stages_keep_gaussian_initial_design():
         edge_margin_fraction=0.1,
         steering_offsets=STEERING_OFFSETS,
         random_state=2026,
-        use_steering_cross=False,
+        initial_shape="gaussian",
     )
     assert len(points) == 5
     assert np.array_equal(points[0], [0.1, -0.3])
@@ -163,7 +240,7 @@ def test_repeated_steering_stage_uses_cross_at_best_measured_center():
         edge_margin_fraction=0.1,
         steering_offsets=STEERING_OFFSETS,
         random_state=2026,
-        use_steering_cross=True,
+        initial_shape="cross",
     )
     assert len(points) == 5
     assert np.array_equal(points[0], [0.1, -0.3])

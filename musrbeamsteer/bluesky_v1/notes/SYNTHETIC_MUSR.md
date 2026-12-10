@@ -22,10 +22,10 @@ USE_SYNTHETIC_DATA = True
 USE_SYNTHETIC_MOTORS = True
 PV_DF = ...  # one row per motor: PVs, bounds, tolerances and metric
 OPTIMISATION_STAGES = (
-    ("steering", 2.0),  # stopping threshold = 2 x measured noise
-    ("focusing", 1.0),
-    ("steering", 1.0),
-    ("collimation", 1.0),
+    ("steering", 2.0, "grid"),  # stopping threshold = 2 x measured noise
+    ("focusing", 1.0, "gaussian"),
+    ("steering", 1.0, "cross"),
+    ("collimation", 1.0, "gaussian"),
 )
 MOVE_TIMEOUT_SECONDS = 30.0
 
@@ -39,6 +39,13 @@ INITIAL_REPEATS = 3
 VERBOSE = 2
 MINIMUM_ESTIMATE_POINTS = 1024
 ```
+
+Each optimisation stage may choose `"grid"` (a 3x3 design for two steering
+motors), `"cross"` (a five-point design for any two motors), or `"gaussian"`
+(the dimension-independent design). Steering crosses use the configured
+per-motor offsets; other crosses use 25% of each motor's stage range. Existing
+two-item stage entries remain supported; they use the steering cross for a
+two-motor steering stage and Gaussian sampling otherwise.
 
 **These are operator-provided test settings, not independently validated hardware
 limits.** Confirm every actual readback is within its `PV_DF` safe bounds and

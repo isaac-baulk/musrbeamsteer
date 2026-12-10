@@ -18,6 +18,8 @@ import ast
 import pandas as pd
 from musrbeamsteer.bluesky_v1.blueskysteercore.isis_dae import AcquisitionDuration
 from musrbeamsteer.bluesky_v1.blueskysteercore.musr_steering_main import (
+    INITIAL_COORDINATE_SHAPES,
+    InitialCoordinateShape,
     LivePlotConfig,
     MetricConfig,
     SteeringConfig,
@@ -339,17 +341,24 @@ class SteeringConfigGUI(tk.Tk):
         self._add_row(self.tab_synthetic, 5, "Random Seed:", ttk.Entry(self.tab_synthetic, textvariable=self.random_seed))
 
     def _build_stages_tab(self) -> None:
-        cols = ("selector", "noise_multiplier")
+        cols = ("selector", "noise_multiplier", "initial_shape")
         self.stages_tree = ttk.Treeview(self.tab_stages, columns=cols, show="headings", height=8)
         self.stages_tree.heading("selector", text="Selector (group or PV type)")
         self.stages_tree.heading("noise_multiplier", text="Noise Multiplier")
+        self.stages_tree.heading("initial_shape", text="Initial Coordinates")
         self.stages_tree.column("selector", width=220)
         self.stages_tree.column("noise_multiplier", width=160)
+        self.stages_tree.column("initial_shape", width=150)
         self.stages_tree.pack(fill="both", expand=True)
+        self.stages_tree.bind(
+            "<<TreeviewSelect>>", lambda *_: self._load_selected_stage()
+        )
 
         # Populate with default stages from SteeringConfig
-        for selector, mult in SteeringConfig().optimisation_stages:
-            self.stages_tree.insert("", "end", values=(selector, mult))
+        for stage in SteeringConfig().optimisation_stages:
+            selector, mult = stage[0], stage[1]
+            shape = stage[2] if len(stage) == 3 else "gaussian"
+            self.stages_tree.insert("", "end", values=(selector, mult, shape))
 
         # Inline add/edit controls
         ctrl = ttk.Frame(self.tab_stages, padding=(0, 8, 0, 0))
@@ -363,39 +372,68 @@ class SteeringConfigGUI(tk.Tk):
         self.stage_mult_var = tk.StringVar(value="0.25")
         ttk.Entry(ctrl, textvariable=self.stage_mult_var, width=10).pack(side="left", padx=(4, 10))
 
+        ttk.Label(ctrl, text="Initial Coordinates:").pack(side="left")
+        self.stage_shape_var = tk.StringVar(value="gaussian")
+        ttk.Combobox(
+            ctrl,
+            textvariable=self.stage_shape_var,
+            values=INITIAL_COORDINATE_SHAPES,
+            state="readonly",
+            width=12,
+        ).pack(side="left", padx=(4, 10))
+
         ttk.Button(ctrl, text="Add", command=self._add_stage).pack(side="left", padx=2)
-        ttk.Button(ctrl, text="Edit Multiplier", command=self._edit_stage).pack(side="left", padx=2)
+        ttk.Button(ctrl, text="Edit Stage", command=self._edit_stage).pack(side="left", padx=2)
         ttk.Button(ctrl, text="Delete", command=self._delete_stage).pack(side="left", padx=2)
         ttk.Button(ctrl, text="Move Up", command=lambda: self._move_stage(-1)).pack(side="left", padx=2)
         ttk.Button(ctrl, text="Move Down", command=lambda: self._move_stage(1)).pack(side="left", padx=2)
 
+    def _load_selected_stage(self) -> None:
+        selection = self.stages_tree.selection()
+        if not selection:
+            return
+        selector, multiplier, shape = self.stages_tree.item(
+            selection[0], "values"
+        )
+        self.stage_selector_var.set(selector)
+        self.stage_mult_var.set(multiplier)
+        self.stage_shape_var.set(shape)
+
     def _add_stage(self) -> None:
         selector = self.stage_selector_var.get().strip()
+        shape = self.stage_shape_var.get()
         try:
             mult = float(self.stage_mult_var.get())
             if not selector:
                 raise ValueError("Selector must be non-empty.")
             if not math.isfinite(mult) or mult <= 0:
                 raise ValueError("Noise multiplier must be finite and > 0.")
+            if shape not in INITIAL_COORDINATE_SHAPES:
+                raise ValueError("Choose a supported initial-coordinate shape.")
         except ValueError as exc:
             messagebox.showerror("Invalid Stage", str(exc))
             return
-        self.stages_tree.insert("", "end", values=(selector, mult))
+        self.stages_tree.insert("", "end", values=(selector, mult, shape))
 
     def _edit_stage(self) -> None:
         selection = self.stages_tree.selection()
         if not selection:
             return
         item_id = selection[0]
-        selector = self.stages_tree.item(item_id, "values")[0]
+        selector = self.stage_selector_var.get().strip()
+        shape = self.stage_shape_var.get()
         try:
+            if not selector:
+                raise ValueError("Selector must be non-empty.")
             multiplier = float(self.stage_mult_var.get())
             if not math.isfinite(multiplier) or multiplier <= 0:
                 raise ValueError("Noise multiplier must be finite and > 0.")
+            if shape not in INITIAL_COORDINATE_SHAPES:
+                raise ValueError("Choose a supported initial-coordinate shape.")
         except ValueError as exc:
             messagebox.showerror("Invalid Stage", str(exc))
             return
-        self.stages_tree.item(item_id, values=(selector, multiplier))
+        self.stages_tree.item(item_id, values=(selector, multiplier, shape))
 
     def _delete_stage(self) -> None:
         for item_id in self.stages_tree.selection():
@@ -412,9 +450,15 @@ class SteeringConfigGUI(tk.Tk):
         self.stages_tree.move(item_id, "", new_idx)
 
 
-    def _get_optimisation_stages(self) -> tuple[tuple[str, float], ...]:
+    def _get_optimisation_stages(
+        self,
+    ) -> tuple[tuple[str, float, InitialCoordinateShape], ...]:
         return tuple(
-            (str(self.stages_tree.item(i, "values")[0]), float(self.stages_tree.item(i, "values")[1]))
+            (
+                str(self.stages_tree.item(i, "values")[0]),
+                float(self.stages_tree.item(i, "values")[1]),
+                str(self.stages_tree.item(i, "values")[2]),
+            )
             for i in self.stages_tree.get_children()
         )
 
@@ -528,6 +572,7 @@ class SteeringConfigGUI(tk.Tk):
                 benchmark_acq=self.benchmark_acq.get(),
                 instrument=self.instrument.get(),
                 pv_df=self._get_pv_df() if hasattr(self, "_get_pv_df") else default_pv_df(),
+                optimisation_stages=self._get_optimisation_stages(),
                 move_timeout_seconds=self.move_timeout.get(),
                 initial_edge_margin_fraction=self.initial_edge_margin.get(),
                 duration=duration,
