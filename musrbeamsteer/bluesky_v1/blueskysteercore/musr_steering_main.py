@@ -142,24 +142,24 @@ class SteeringConfig:
 
     # ACCURACIES
 
-    accuracy_mode: str | None = "noise" # or noise to set as multiple of noise level in kg
+    accuracy_mode: str | None = "fraction" # fractionor noise to set as multiple of noise level in kg
     accuracy_baseline: float = 0.0
     """
 
     fractions:
     optimisation_stages=(
-        ("steering", 0.01),      # coarse first pass
-        ("focusing", 0.01),
-        ("collimation", 0.01),
-        ("steering", 0.005),     # final fine steering
+        ("steering", 0.01, "grid"),      # coarse first pass
+        ("focusing", 0.01, "cross"),
+        ("collimation", 0.01, "cross"),
+        ("steering", 0.005, "cross"),     # final fine steering
     )
     """
 
-    optimisation_stages=(
-        ("steering", 1.0),      # coarse first pass
-        ("focusing", 0.25),
-        ("collimation", 0.25),
-        ("steering", 0.25),     # final fine steering        
+    optimisation_stages: tuple[OptimisationStage, ...] = (
+        ("steering", 1.0, "grid"),      # coarse first pass
+        ("focusing", 0.25, "cross"),
+        ("collimation", 0.25, "gaussian"),
+        ("steering", 0.25, "cross"),     # final fine steering
     )
 
     # Stopping tolerance as a fraction of the signal found (metric units), e.g.
