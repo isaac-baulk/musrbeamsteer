@@ -117,6 +117,12 @@ def test_default_first_steering_stage_uses_grid():
     )
 
 
+def test_interstage_gp_warm_start_is_disabled_by_default():
+    config = example.SteeringConfig()
+    assert not config.warm_start_gp
+    assert not config.trust_region
+
+
 def test_legacy_stage_without_shape_remains_valid():
     example.SteeringConfig(
         optimisation_stages=(("steering", 1.0),)

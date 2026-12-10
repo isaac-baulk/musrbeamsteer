@@ -53,12 +53,13 @@ import numpy as np
 from numpy.polynomial.hermite import hermgauss
 from scipy.linalg import solve_triangular
 from scipy.stats import qmc
+from sklearn.exceptions import ConvergenceWarning
 from sklearn.gaussian_process import GaussianProcessRegressor
 from sklearn.gaussian_process.kernels import ConstantKernel, Matern, WhiteKernel
 
 
 # ARD length-scale bounds in unit-cube coordinates (used by every GP fit).
-LENGTH_SCALE_BOUNDS = (0.05, 5.0)
+LENGTH_SCALE_BOUNDS = (0.05, 20.0)
 CONSTANT_VALUE_BOUNDS = (1e-6, 1e3)
 
 
@@ -797,11 +798,11 @@ def _fit_gp(
         initial_ls, ls_bounds, amplitude = _prior_kernel_settings(
             gp_prior, bounds, y_scale,
         )
-        attempts.append((build_kernel(initial_ls, ls_bounds, amplitude), 4))
-    attempts.append((default_kernel, 8))
+        attempts.append((build_kernel(initial_ls, ls_bounds, amplitude), 4, False))
+    attempts.append((default_kernel, 8, True))
 
     caught: list = []
-    for kernel, restarts in attempts:
+    for kernel, restarts, has_global_length_scale_bounds in attempts:
         gp = GaussianProcessRegressor(
             kernel=kernel,
             alpha=1e-10,
@@ -809,14 +810,24 @@ def _fit_gp(
             n_restarts_optimizer=restarts,
             random_state=int(random_state),
         )
-        # A fitted kernel with bound-related ConvergenceWarnings is not treated
-        # as trustworthy for selecting a KG point or reporting a model minimum.
-        # Capture *any* fit warning, including constant_value and length_scale,
-        # without hiding errors (which continue to propagate as exceptions).
+        # A global upper-bound length-scale means the fitted surface is flat
+        # along that axis. Accept it only when it is the sole warning from the
+        # unconstrained fit; lower bounds and other warnings remain untrusted.
+        # Fit errors continue to propagate as exceptions.
         with warnings.catch_warnings(record=True) as caught:
             warnings.simplefilter("always")
             gp.fit(X, y_normalized)
-        if not caught:
+        flat_axis_warnings = (
+            has_global_length_scale_bounds
+            and bool(caught)
+            and all(
+                issubclass(warning.category, ConvergenceWarning)
+                and "length_scale" in str(warning.message)
+                and "specified upper bound" in str(warning.message)
+                for warning in caught
+            )
+        )
+        if not caught or flat_axis_warnings:
             return (
                 gp,
                 y_offset,
@@ -1467,8 +1478,10 @@ def search_minimum(
         measured, reported, and final coordinates are rounded accordingly.
 
     initial_repeats:
-        Number of measurements at each initial coordinate. Normally >=2 so
-        the unknown absolute noise can be estimated.
+        Total measurements at the best-scoring initial coordinate, including
+        its first measurement. Other initial coordinates are measured once.
+        Normally >=2 so the unknown absolute noise can be estimated. Repeats
+        are capped by the remaining measurement budget.
 
     random_state:
         Seed for reproducible GP proposals and warning-triggered random
@@ -1602,28 +1615,36 @@ def search_minimum(
     # This is friendlier to PCA and similar methods that need multiple runs.
     # Progress is still shown for each initial acquisition, with the estimate
     # clearly marked as pending until PCA/noise estimates are available.
-    n_initial = min(max_measurements, len(initial_coordinates) + initial_repeats - 1)
-    for index, coordinate in enumerate(initial_coordinates):
-        # only repeat the first coordinate to estimate noise variance
-        repeats = initial_repeats if index == 0 else 1
-        for _ in range(repeats):
-            if len(observations) >= max_measurements:
-                break
-            acquire(coordinate)
-            if verbose and len(observations) < n_initial:
-                print(
-                    f"{len(observations):3d}: "
-                    f"x={np.array2string(coordinate, precision=6)}, "
-                    "estimated minimum pending (collecting initial design)"
-                )
-        if len(observations) >= max_measurements:
-            break
+    n_initial_design = min(len(initial_coordinates), max_measurements - 1)
+    n_initial_repeats = min(
+        initial_repeats - 1,
+        max_measurements - n_initial_design,
+    )
+    n_initial = n_initial_design + n_initial_repeats
+    for coordinate in initial_coordinates[:n_initial_design]:
+        acquire(coordinate)
+        if verbose and len(observations) < n_initial:
+            print(
+                f"{len(observations):3d}: "
+                f"x={np.array2string(coordinate, precision=6)}, "
+                "estimated minimum pending (collecting initial design)"
+            )
 
     if not observations:
         raise RuntimeError("No measurements were acquired.")
 
-    firstSet = True
-    update_metrics_and_report(firstSet)
+    _recompute_all_metrics(observations, extract_metrics, firstSet=True)
+    best_initial = min(observations, key=lambda observation: observation.metric)
+    for _ in range(n_initial_repeats):
+        acquire(best_initial.coordinate)
+        if verbose and len(observations) < n_initial:
+            print(
+                f"{len(observations):3d}: "
+                f"x={np.array2string(best_initial.coordinate, precision=6)}, "
+                "estimated minimum pending (collecting initial design)"
+            )
+
+    update_metrics_and_report()
 
     # Also verifies that repeated coordinates exist.
     estimate_noise_variance(observations)

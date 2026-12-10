@@ -144,6 +144,7 @@ class SteeringConfig:
 
     accuracy_mode: str | None = "fraction" # fractionor noise to set as multiple of noise level in kg
     accuracy_baseline: float = 0.0
+
     """
 
     fractions:
@@ -159,7 +160,7 @@ class SteeringConfig:
         ("steering", 1.0, "grid"),      # coarse first pass
         ("focusing", 0.25, "cross"),
         ("collimation", 0.25, "gaussian"),
-        ("steering", 0.25, "cross"),     # final fine steering
+        ("steering", 0.25, "grid"),     # final fine steering
     )
 
     # Stopping tolerance as a fraction of the signal found (metric units), e.g.
@@ -186,15 +187,16 @@ class SteeringConfig:
     minimum_estimate_points: int = 1024
     random_seed: int = 20261023
 
-    # Reuse what an earlier stage learned when the same motors are optimised
-    # again (e.g. the second steering pass).
-    # warm_start_gp: start the GP fit from the earlier fitted length-scales and
-    #   keep them within [l/f, l*f] (f = warm_start_bounds_factor); if that
-    #   constrained fit warns, the ordinary unconstrained fit is used instead.
+    # Optional reuse of learned information when a motor is optimised again.
+    # GP warm-starting is disabled by default; trust-region narrowing remains
+    # a separate opt-in behavior.
+    # warm_start_gp: initialize the GP from earlier length-scales and constrain
+    #   them to [l/f, l*f] (f = warm_start_bounds_factor); if that fit warns,
+    #   the ordinary unconstrained fit is used instead.
     # trust_region: shrink the search window of a revisited motor to
     #   +/- trust_region_length_scales fitted length-scales around its current
     #   position (never below trust_region_min_fraction of the safe range).
-    warm_start_gp: bool = True
+    warm_start_gp: bool = False
     warm_start_bounds_factor: float = 4.0
     trust_region: bool = False
     trust_region_length_scales: float = 3.0
@@ -834,8 +836,8 @@ def make_plan(config: SteeringConfig | None = None):
                     else rows[index].initial_guess
                     for index in indices
                 ]
-                # Reuse GP knowledge from earlier stages for motors that were
-                # already optimised: warm-start the GP and shrink the window.
+                # Reuse earlier length-scales only for explicitly enabled
+                # warm-starting or trust-region narrowing.
                 stage_metric_name = rows[indices[0]].metric
                 stage_bounds = bounds
                 stage_offsets = cfg.steering_initial_design_offsets
@@ -958,7 +960,9 @@ def make_plan(config: SteeringConfig | None = None):
                         metric.deactivate()
                 total_measurements += result.n_measurements
                 optimised_indices.update(indices)
-                if result.gp_prior is not None:
+                if result.gp_prior is not None and (
+                    cfg.warm_start_gp or cfg.trust_region
+                ):
                     for k, index in enumerate(indices):
                         value = float(result.gp_prior.length_scales[k])
                         if np.isfinite(value):

@@ -34,7 +34,7 @@ def simple_metrics(measurements, first_set=False):
 
 
 def test_sklearn_fit_warning_is_detected(monkeypatch):
-    """Both typical kernel warnings are captured and treated as untrusted."""
+    """Non-flat-axis kernel warnings are captured and treated as untrusted."""
     from sklearn.gaussian_process import GaussianProcessRegressor
     from sklearn.exceptions import ConvergenceWarning
 
@@ -51,6 +51,66 @@ def test_sklearn_fit_warning_is_detected(monkeypatch):
     assert 'constant_value' in str(caught.value)
     assert 'length_scale' in str(caught.value)
     assert len(caught.value.messages) == 2
+
+
+def test_global_upper_length_scale_warning_is_accepted_as_flat_axis(monkeypatch):
+    from sklearn.gaussian_process import GaussianProcessRegressor
+    from sklearn.exceptions import ConvergenceWarning
+
+    calls = []
+
+    def upper_bound_fit(self, *args, **kwargs):
+        calls.append(self)
+        warnings.warn(
+            'The optimal value found for dimension 0 of parameter '
+            'k1__k2__length_scale is close to the specified upper bound 20.0.',
+            ConvergenceWarning,
+        )
+        return self
+
+    monkeypatch.setattr(GaussianProcessRegressor, 'fit', upper_bound_fit)
+    observations = [
+        gp.Observation(np.array([0.0]), metric=1.0),
+        gp.Observation(np.array([1.0]), metric=2.0),
+    ]
+
+    fitted, *_ = gp._fit_gp(
+        observations, np.array([[-1.0, 1.0]]), 0.1, random_state=12,
+    )
+
+    assert fitted is calls[0]
+    assert len(calls) == 1
+
+
+def test_prior_bound_warning_still_retries_with_global_bounds(monkeypatch):
+    from sklearn.gaussian_process import GaussianProcessRegressor
+    from sklearn.exceptions import ConvergenceWarning
+
+    calls = []
+
+    def prior_bound_fit(self, *args, **kwargs):
+        calls.append(self)
+        if len(calls) == 1:
+            warnings.warn(
+                'The optimal value found for dimension 0 of parameter '
+                'k1__k2__length_scale is close to the specified upper bound 2.0.',
+                ConvergenceWarning,
+            )
+        return self
+
+    monkeypatch.setattr(GaussianProcessRegressor, 'fit', prior_bound_fit)
+    observations = [
+        gp.Observation(np.array([0.0]), metric=1.0),
+        gp.Observation(np.array([1.0]), metric=2.0),
+    ]
+
+    fitted, *_ = gp._fit_gp(
+        observations, np.array([[-1.0, 1.0]]), 0.1,
+        random_state=12, gp_prior=gp.GPPrior(np.array([1.0])),
+    )
+
+    assert fitted is calls[1]
+    assert len(calls) == 2
 
 
 def test_bluesky_random_until_gp_recovers(monkeypatch):

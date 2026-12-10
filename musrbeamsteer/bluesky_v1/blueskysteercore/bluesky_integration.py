@@ -74,9 +74,11 @@ def minimize_plan(
     once fitting is warning-free. ``max_measurements`` is a hard limit.
     ``max_acquisitions`` optionally rejects a measurement budget larger than
     the capacity of the acquisition backend before any device is moved.
+    Initial coordinates are measured once before repeating the best-scoring
+    one; repeats are capped by the remaining measurement budget.
     If ``accuracy_noise_multiplier`` is set, it overrides ``accuracy`` with
     that multiplier times the measured single-acquisition noise standard
-    deviation, estimated from the repeated first initial coordinate.
+    deviation, estimated from repeats of the best-scoring initial coordinate.
     If the final GP still warns, the best measured point is returned.
     On exceptions the starting motor values are restored when possible.
     ``verbose`` controls progress reporting: 0 = quiet, 1 = measurements,
@@ -226,21 +228,33 @@ def minimize_plan(
                     _print_best_measured(observations)
 
     try:
-        n_initial = min(max_measurements, len(starts) + initial_repeats - 1)
-        for i, x in enumerate(starts):
-            for _ in range(initial_repeats if i == 0 else 1):
-                if len(observations) >= max_measurements:
-                    break
-                yield from acquire_one(x)
-                if verbose and len(observations) < n_initial:
-                    print(
-                        f"{len(observations):3d}: x={np.array2string(x, precision=6)}, "
-                        "estimated minimum pending (collecting initial design)"
-                    )
-            if len(observations) >= max_measurements:
-                break
+        n_initial_design = min(len(starts), max_measurements - 1)
+        n_initial_repeats = min(
+            initial_repeats - 1,
+            max_measurements - n_initial_design,
+        )
+        n_initial = n_initial_design + n_initial_repeats
+        for x in starts[:n_initial_design]:
+            yield from acquire_one(x)
+            if verbose and len(observations) < n_initial:
+                print(
+                    f"{len(observations):3d}: x={np.array2string(x, precision=6)}, "
+                    "estimated minimum pending (collecting initial design)"
+                )
 
-        recalculate(first_set=True)
+        _recompute_all_metrics(observations, extract_metrics, firstSet=True)
+        best_initial = min(observations, key=lambda observation: observation.metric)
+        for _ in range(n_initial_repeats):
+            yield from acquire_one(best_initial.coordinate)
+            if verbose and len(observations) < n_initial:
+                print(
+                    f"{len(observations):3d}: "
+                    "x="
+                    f"{np.array2string(best_initial.coordinate, precision=6)}, "
+                    "estimated minimum pending (collecting initial design)"
+                )
+
+        recalculate()
         initial_noise_std = math.sqrt(estimate_noise_variance(observations))
         if accuracy_noise_multiplier is not None:
             accuracy_threshold = accuracy_noise_multiplier * initial_noise_std

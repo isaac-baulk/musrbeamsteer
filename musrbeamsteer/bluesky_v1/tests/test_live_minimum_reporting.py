@@ -37,7 +37,9 @@ def fake_acquire(positions):
 def set_simple_gp(monkeypatch, *, warned_at=()):
     fit_calls = []
 
-    def model_estimate(observations, bounds, *, random_state, n_points=8192):
+    def model_estimate(
+        observations, bounds, *, random_state, n_points=8192, gp_prior=None
+    ):
         fit_calls.append((len(observations), n_points, random_state))
         if len(observations) in warned_at:
             best = min(observations, key=lambda item: item.metric)
@@ -95,6 +97,44 @@ def test_noise_multiplier_derives_accuracy_from_initial_repeats(monkeypatch, cap
     assert f"Noise-derived accuracy: {2 * expected_noise:.6g}" in out
     assert result.n_measurements == len(positions) == 3
     assert result.converged
+
+
+def test_bluesky_repeats_best_point_from_initial_design(monkeypatch):
+    install_fake_bluesky(monkeypatch)
+    monkeypatch.setattr(
+        integration, "_model_minimum_or_best_measurement",
+        lambda observations, bounds, **kwargs: (np.array([0.3]), 0.0, True, ()),
+    )
+    positions = []
+    result = consume(integration.minimize_plan(
+        [FakeMotor(0.0)], [(-1.0, 1.0)], fake_acquire(positions), objective_records,
+        initial_coordinates=[(0.0,), (0.5,)], initial_repeats=2,
+        max_measurements=3, final_position="last", verbose=False,
+    ))
+
+    np.testing.assert_allclose(np.asarray(positions), [[0.0], [0.5], [0.5]])
+    assert result.n_measurements == 3
+
+
+def test_sync_repeats_best_point_from_initial_design(monkeypatch):
+    monkeypatch.setattr(
+        gp, "_model_minimum_or_best_measurement",
+        lambda observations, bounds, **kwargs: (np.array([0.3]), 0.0, True, ()),
+    )
+    positions = []
+
+    def get_measurement(x):
+        positions.append(np.asarray(x).copy())
+        return {"metric": (float(x[0]) - 0.3) ** 2 + 0.002 * len(positions)}
+
+    result = gp.search_minimum(
+        1e-4, [(-1.0, 1.0)], get_measurement, objective_records,
+        initial_coordinates=[(0.0,), (0.5,)], initial_repeats=2,
+        max_measurements=3, verbose=False,
+    )
+
+    np.testing.assert_allclose(np.asarray(positions), [[0.0], [0.5], [0.5]])
+    assert result.n_measurements == 3
 
 
 def test_warned_model_never_reports_untrusted_prediction(monkeypatch, capsys):
