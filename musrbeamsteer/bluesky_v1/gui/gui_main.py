@@ -73,6 +73,10 @@ class SteeringConfigGUI(tk.Tk):
         self.duration_mode = tk.StringVar(value="events")
         self.duration_value = tk.DoubleVar(value=1_000_000)
 
+        # Stopping Threshold
+        self.accuracy_mode = tk.StringVar(value="fraction")
+        self.accuracy_baseline = tk.DoubleVar(value=0.01)
+
         # Optimiser & Metrics
         self.move_timeout = tk.DoubleVar(value=30.0)
         self.initial_edge_margin = tk.DoubleVar(value=0.10)
@@ -88,7 +92,7 @@ class SteeringConfigGUI(tk.Tk):
         self.metric_t_max = tk.DoubleVar(value=30000.0)
 
         # Synthetic
-        self.center_str = tk.StringVar(value="[0.1, -0.3, 0.0, 0.0, 10.0]")
+        self.center_str = tk.StringVar(value="[0.1, -0.3, 44.0, 59.0, 10.0]")
         self.min_beam_sigma = tk.DoubleVar(value=2.0)
         self.sample_half_width = tk.DoubleVar(value=5.0)
         self.aperture_half_width = tk.StringVar(value="")  # blank -> None
@@ -331,6 +335,16 @@ class SteeringConfigGUI(tk.Tk):
         self._add_row(self.tab_optimiser, 4, "Minimum Estimate Points (Verbose=2):", self.min_est_entry)
         self._add_row(self.tab_optimiser, 5, "Metric Alpha:", ttk.Entry(self.tab_optimiser, textvariable=self.metric_alpha))
         self._add_row(self.tab_optimiser, 6, "Background Asymmetry:", ttk.Entry(self.tab_optimiser, textvariable=self.background_asym))
+
+        # Stopping threshold
+        thresh_frame = ttk.LabelFrame(self.tab_optimiser, text="Stopping Threshold", padding=8)
+        thresh_frame.grid(row=7, column=0, columnspan=2, sticky="ew", pady=(10, 0))
+        self._add_row(
+            thresh_frame, 0, "Mode:",
+            ttk.Combobox(thresh_frame, textvariable=self.accuracy_mode,
+                         values=["fraction", "noise"], state="readonly")
+        )
+        self._add_row(thresh_frame, 1, "background metric fraction:", ttk.Entry(thresh_frame, textvariable=self.accuracy_baseline))
 
     def _build_synthetic_tab(self) -> None:
         self._add_row(self.tab_synthetic, 0, "True Centers (list):", ttk.Entry(self.tab_synthetic, textvariable=self.center_str))
