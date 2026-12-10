@@ -1,0 +1,199 @@
+{
+  "use_synthetic_data": true,
+  "use_synthetic_motors": true,
+  "max_periods": 60,
+  "period_per_point": true,
+  "benchmark_acq": false,
+  "instrument": "MUSR_LONGITUDINAL",
+  "pv_df": [
+    {
+      "name": "musr_steering_1",
+      "type": "steering",
+      "group": [
+        1,
+        3
+      ],
+      "setpoint_pv": "IN:MUSR:KEPCO_04:CURRENT:SP",
+      "readback_pv": "IN:MUSR:KEPCO_04:CURRENT",
+      "tolerance": 0.01,
+      "initial_position": 0.0,
+      "initial_guess": 0.0,
+      "safe_bounds": [
+        -0.5,
+        0.5
+      ],
+      "settle_seconds": 1.0,
+      "minimum_step_size": 0.01,
+      "precision": 3,
+      "metric": "asym_diff_count_rate"
+    },
+    {
+      "name": "musr_steering_2",
+      "type": "steering",
+      "group": [
+        1,
+        3
+      ],
+      "setpoint_pv": "IN:MUSR:KEPCO_05:CURRENT:SP",
+      "readback_pv": "IN:MUSR:KEPCO_05:CURRENT",
+      "tolerance": 0.01,
+      "initial_position": 0.0,
+      "initial_guess": 0.0,
+      "safe_bounds": [
+        -1.5,
+        1.5
+      ],
+      "settle_seconds": 1.0,
+      "minimum_step_size": 0.01,
+      "precision": 3,
+      "metric": "asym_diff_count_rate"
+    },
+    {
+      "name": "musr_focusing_1",
+      "type": "focusing",
+      "group": [
+        2
+      ],
+      "setpoint_pv": "IN:MUONFE:GENESYS_03:1:CURR:SP",
+      "readback_pv": "IN:MUONFE:GENESYS_03:1:CURR",
+      "tolerance": 0.01,
+      "initial_position": 43.5,
+      "initial_guess": 43.5,
+      "safe_bounds": [
+        36.96,
+        50.02
+      ],
+      "settle_seconds": 1.0,
+      "minimum_step_size": 0.01,
+      "precision": 3,
+      "metric": "pca"
+    },
+    {
+      "name": "musr_focusing_2",
+      "type": "focusing",
+      "group": [
+        2
+      ],
+      "setpoint_pv": "IN:MUONFE:GENESYS_03:2:CURR:SP",
+      "readback_pv": "IN:MUONFE:GENESYS_03:2:CURR",
+      "tolerance": 0.01,
+      "initial_position": 61.5,
+      "initial_guess": 61.5,
+      "safe_bounds": [
+        52.28,
+        70.72
+      ],
+      "settle_seconds": 1.0,
+      "minimum_step_size": 0.01,
+      "precision": 3,
+      "metric": "pca"
+    },
+    {
+      "name": "musr_slits",
+      "type": "collimation",
+      "group": [
+        3
+      ],
+      "setpoint_pv": "IN:MUSR:MUONJAWS_01:POSN:SP",
+      "readback_pv": "IN:MUSR:MUONJAWS_01:POSN",
+      "tolerance": 0.01,
+      "initial_position": 12.0,
+      "initial_guess": 6.0,
+      "safe_bounds": [
+        2.0,
+        12.0
+      ],
+      "settle_seconds": 1.0,
+      "minimum_step_size": 0.1,
+      "precision": 3,
+      "metric": "asym_diff_count_rate"
+    }
+  ],
+  "accuracy_mode": "fraction",
+  "accuracy_baseline": 0.0,
+  "optimisation_stages": [
+    [
+      "steering",
+      1.0,
+      "grid"
+    ],
+    [
+      "focusing",
+      0.25,
+      "cross"
+    ],
+    [
+      "collimation",
+      0.25,
+      "gaussian"
+    ],
+    [
+      "steering",
+      0.25,
+      "grid"
+    ]
+  ],
+  "move_timeout_seconds": 30.0,
+  "initial_edge_margin_fraction": 0.1,
+  "steering_initial_design_offsets": {
+    "musr_steering_1": 0.4,
+    "musr_steering_2": 0.4
+  },
+  "duration": {
+    "unit": "events",
+    "value": 1000000
+  },
+  "max_measurements": 50,
+  "initial_repeats": 3,
+  "verbose": 2,
+  "minimum_estimate_points": 1024,
+  "random_seed": 20261023,
+  "warm_start_gp": false,
+  "warm_start_bounds_factor": 4.0,
+  "trust_region": false,
+  "trust_region_length_scales": 3.0,
+  "trust_region_min_fraction": 0.15,
+  "metric": {
+    "time_window_ns": [
+      0.0,
+      30000.0
+    ],
+    "rebin": 1,
+    "alpha": 1.0,
+    "background_asymmetry": 0.2,
+    "min_bin_counts": 10.0
+  },
+  "synthetic": {
+    "center": [
+      0.1,
+      -0.3,
+      44.0,
+      59.0,
+      10.0
+    ],
+    "min_beam_sigma_mm": 2.0,
+    "sample_half_width_mm": 5.0,
+    "aperture_half_width_mm": null,
+    "steering_mm_per_unit": 10.0,
+    "quad_defocus_rate": 4.0,
+    "kt_delta_us_inv": 0.75,
+    "initial_asymmetry": 0.23,
+    "muon_lifetime_us": 2.1969811,
+    "counts_per_good_frame": 1000.0,
+    "good_frames_per_second": 50.0,
+    "bin_width_ns": 16.0,
+    "max_time_us": 32.0
+  },
+  "live_plot": {
+    "plot_live": true,
+    "axes": null,
+    "grid_size": 65,
+    "minimum_points": 1024,
+    "asymmetry_rebin": 8,
+    "asymmetry_time_window_ns": [
+      0.0,
+      32000.0
+    ],
+    "image_path": null
+  }
+}

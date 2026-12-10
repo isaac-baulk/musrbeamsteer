@@ -27,6 +27,7 @@ from musrbeamsteer.bluesky_v1.blueskysteercore.musr_steering_main import (
     default_pv_df,
     make_plan,
 )
+from musrbeamsteer.bluesky_v1.gui.config_export import write_config_json
 
 from bluesky import RunEngine
 from bluesky.utils import RunEngineInterrupted
@@ -142,6 +143,9 @@ class SteeringConfigGUI(tk.Tk):
         # Bottom action bar
         btn_bar = ttk.Frame(self, padding=(10, 0, 10, 10))
         btn_bar.pack(fill="x")
+        ttk.Button(
+            btn_bar, text="Export Settings...", command=self._on_export_settings
+        ).pack(side="left")
         # In the bottom button bar:
         ttk.Button(btn_bar, text="Cancel", command=self.destroy).pack(side="right", padx=5)
 
@@ -529,84 +533,95 @@ class SteeringConfigGUI(tk.Tk):
         needs_plot = self.plot_live.get() or bool(self.plot_image_path.get().strip())
         set_children_state(self.plot_options_frame, enabled=needs_plot)
 
+    def _build_config_from_ui(self) -> SteeringConfig:
+        mode = self.duration_mode.get()
+        raw_dur = self.duration_value.get()
+        duration = getattr(AcquisitionDuration, mode)(
+            int(raw_dur) if mode != "seconds" else float(raw_dur)
+        )
+
+        aperture_raw = self.aperture_half_width.get().strip()
+        aperture_half_width = float(aperture_raw) if aperture_raw else None
+
+        plot_path = self.plot_image_path.get().strip() or None
+        plot_axes_raw = self.plot_axes.get().strip()
+        plot_axes = tuple(ast.literal_eval(plot_axes_raw)) if plot_axes_raw else None
+
+        metric_cfg = MetricConfig(
+            time_window_ns=(self.metric_t_min.get(), self.metric_t_max.get()),
+            rebin=self.metric_rebin.get(),
+            alpha=self.metric_alpha.get(),
+            background_asymmetry=self.background_asym.get(),
+            min_bin_counts=self.min_bin_counts.get(),
+        )
+
+        synthetic_cfg = SyntheticConfig(
+            center=list(ast.literal_eval(self.center_str.get())),
+            min_beam_sigma_mm=self.min_beam_sigma.get(),
+            sample_half_width_mm=self.sample_half_width.get(),
+            aperture_half_width_mm=aperture_half_width,
+            steering_mm_per_unit=self.steering_mm_per_unit.get(),
+            quad_defocus_rate=self.quad_defocus_rate.get(),
+            kt_delta_us_inv=self.kt_delta.get(),
+            initial_asymmetry=self.initial_asymmetry.get(),
+        )
+
+        live_plot_cfg = LivePlotConfig(
+            plot_live=self.plot_live.get(),
+            axes=plot_axes,
+            grid_size=self.plot_grid_size.get(),
+            minimum_points=self.plot_min_points.get(),
+            asymmetry_rebin=self.plot_asym_rebin.get(),
+            asymmetry_time_window_ns=(self.plot_t_min.get(), self.plot_t_max.get()),
+            image_path=plot_path,
+        )
+
+        cfg = SteeringConfig(
+            use_synthetic_data=self.use_synthetic_data.get(),
+            use_synthetic_motors=self.use_synthetic_motors.get(),
+            max_periods=self.max_periods.get(),
+            period_per_point=self.period_per_point.get(),
+            benchmark_acq=self.benchmark_acq.get(),
+            instrument=self.instrument.get(),
+            pv_df=self._get_pv_df(),
+            optimisation_stages=self._get_optimisation_stages(),
+            move_timeout_seconds=self.move_timeout.get(),
+            initial_edge_margin_fraction=self.initial_edge_margin.get(),
+            duration=duration,
+            max_measurements=self.max_measurements.get(),
+            initial_repeats=self.initial_repeats.get(),
+            verbose=self.verbose.get(),
+            minimum_estimate_points=self.min_estimate_points.get(),
+            random_seed=self.random_seed.get(),
+            metric=metric_cfg,
+            synthetic=synthetic_cfg,
+            live_plot=live_plot_cfg,
+        )
+        cfg.validate()
+        return cfg
+
+    def _on_export_settings(self) -> None:
+        path = filedialog.asksaveasfilename(
+            title="Export Steering Settings",
+            defaultextension=".json",
+            filetypes=[("JSON files", "*.json")],
+        )
+        if not path:
+            return
+        try:
+            config = self._build_config_from_ui()
+            write_config_json(config, path)
+        except Exception as exc:
+            messagebox.showerror("Settings Export Failed", str(exc), parent=self)
+            return
+        messagebox.showinfo("Settings Exported", f"Saved settings to:\n{path}", parent=self)
+
     def _on_submit(self) -> None:
         try:
-            # 1. Build AcquisitionDuration
-            mode = self.duration_mode.get()
-            raw_dur = self.duration_value.get()
-            duration = getattr(AcquisitionDuration, mode)(
-                int(raw_dur) if mode != "seconds" else float(raw_dur)
-            )
-
-            # 2. Parse optional / literal fields
-            aperture_raw = self.aperture_half_width.get().strip()
-            aperture_half_width = float(aperture_raw) if aperture_raw else None
-
-            plot_path = self.plot_image_path.get().strip() or None
-            plot_axes_raw = self.plot_axes.get().strip()
-            plot_axes = tuple(ast.literal_eval(plot_axes_raw)) if plot_axes_raw else None
-
-            # 3. Construct nested dataclasses
-            metric_cfg = MetricConfig(
-                time_window_ns=(self.metric_t_min.get(), self.metric_t_max.get()),
-                rebin=self.metric_rebin.get(),
-                alpha=self.metric_alpha.get(),
-                background_asymmetry=self.background_asym.get(),
-                min_bin_counts=self.min_bin_counts.get(),
-            )
-
-            synthetic_cfg = SyntheticConfig(
-                center=list(ast.literal_eval(self.center_str.get())),
-                min_beam_sigma_mm=self.min_beam_sigma.get(),
-                sample_half_width_mm=self.sample_half_width.get(),
-                aperture_half_width_mm=aperture_half_width,
-                steering_mm_per_unit=self.steering_mm_per_unit.get(),
-                quad_defocus_rate=self.quad_defocus_rate.get(),
-                kt_delta_us_inv=self.kt_delta.get(),
-                initial_asymmetry=self.initial_asymmetry.get(),
-            )
-
-            live_plot_cfg = LivePlotConfig(
-                plot_live=self.plot_live.get(),
-                axes=plot_axes,
-                grid_size=self.plot_grid_size.get(),
-                minimum_points=self.plot_min_points.get(),
-                asymmetry_rebin=self.plot_asym_rebin.get(),
-                asymmetry_time_window_ns=(self.plot_t_min.get(), self.plot_t_max.get()),
-                image_path=plot_path,
-            )
-
-            # 4. Assemble top-level SteeringConfig
-            # Replace default_pv_df() / defaults below with your Treeview getters once added
-            cfg = SteeringConfig(
-                use_synthetic_data=self.use_synthetic_data.get(),
-                use_synthetic_motors=self.use_synthetic_motors.get(),
-                max_periods=self.max_periods.get(),
-                period_per_point=self.period_per_point.get(),
-                benchmark_acq=self.benchmark_acq.get(),
-                instrument=self.instrument.get(),
-                pv_df=self._get_pv_df() if hasattr(self, "_get_pv_df") else default_pv_df(),
-                optimisation_stages=self._get_optimisation_stages(),
-                move_timeout_seconds=self.move_timeout.get(),
-                initial_edge_margin_fraction=self.initial_edge_margin.get(),
-                duration=duration,
-                max_measurements=self.max_measurements.get(),
-                initial_repeats=self.initial_repeats.get(),
-                verbose=self.verbose.get(),
-                minimum_estimate_points=self.min_estimate_points.get(),
-                random_seed=self.random_seed.get(),
-                metric=metric_cfg,
-                synthetic=synthetic_cfg,
-                live_plot=live_plot_cfg,
-            )
-
-            # 5. Validate while the GUI is still open so the user can fix mistakes
-            cfg.validate()
-
+            cfg = self._build_config_from_ui()
         except Exception as exc:
             messagebox.showerror("Invalid Configuration", str(exc))
             return
-
         self._start_embedded_run(cfg)
 
     def _start_embedded_run(self, cfg: SteeringConfig) -> None:
