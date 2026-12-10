@@ -57,6 +57,43 @@ from sklearn.gaussian_process import GaussianProcessRegressor
 from sklearn.gaussian_process.kernels import ConstantKernel, Matern, WhiteKernel
 
 
+# ARD length-scale bounds in unit-cube coordinates (used by every GP fit).
+LENGTH_SCALE_BOUNDS = (0.05, 20.0)
+CONSTANT_VALUE_BOUNDS = (1e-6, 1e3)
+
+
+@dataclass(frozen=True)
+class GPPrior:
+    """GP hyperparameters carried from one optimisation stage to the next.
+
+    ``length_scales`` are in PHYSICAL coordinate units, one per dimension of
+    the stage they will be used in (``nan`` = no information for that
+    dimension). Physical units let them survive a change of search bounds
+    (e.g. a trust-region window). ``signal_variance`` is in metric units
+    squared, and is only used as the starting value of the amplitude.
+
+    ``bounds_factor`` restricts each known length-scale to
+    ``[l / f, l * f]`` during the fit. If that constrained fit warns, the fit
+    is repeated with the full default bounds.
+    """
+
+    length_scales: np.ndarray
+    signal_variance: Optional[float] = None
+    bounds_factor: float = 4.0
+
+    def __post_init__(self) -> None:
+        ls = np.atleast_1d(np.asarray(self.length_scales, dtype=float))
+        if ls.ndim != 1 or np.any(ls[np.isfinite(ls)] <= 0):
+            raise ValueError("length_scales must be a 1-D array of positive values or nan.")
+        if not np.isfinite(self.bounds_factor) or self.bounds_factor <= 1.0:
+            raise ValueError("bounds_factor must be finite and > 1.")
+        if self.signal_variance is not None and (
+            not np.isfinite(self.signal_variance) or self.signal_variance <= 0
+        ):
+            raise ValueError("signal_variance must be finite and > 0, or None.")
+        object.__setattr__(self, "length_scales", ls)
+
+
 @dataclass
 class Observation:
     """One measured coordinate, its raw measurement, and derived metric."""
@@ -80,6 +117,7 @@ class SearchResult:
     random_explorations: int = 0
     model_fit_ok: bool = True
     gp_warnings: tuple[str, ...] = ()
+    gp_prior: Optional[GPPrior] = None  # final fitted hyperparameters (or None)
 
 
 class GPFitWarning(RuntimeError):
@@ -658,12 +696,46 @@ def estimate_noise_variance(
     return max(noise_variance, floor)
 
 
+def _prior_kernel_settings(
+    gp_prior: GPPrior,
+    bounds: np.ndarray,
+    y_scale: float,
+) -> tuple[np.ndarray, np.ndarray, float]:
+    """Initial length-scales, per-dimension bounds and amplitude from a prior."""
+    dimension = bounds.shape[0]
+    if gp_prior.length_scales.shape != (dimension,):
+        raise ValueError(
+            f"gp_prior has {gp_prior.length_scales.size} length-scales but the "
+            f"search has {dimension} dimensions."
+        )
+    span = bounds[:, 1] - bounds[:, 0]
+    lo_global, hi_global = LENGTH_SCALE_BOUNDS
+    initial = np.full(dimension, 0.3)
+    lower = np.full(dimension, lo_global)
+    upper = np.full(dimension, hi_global)
+    for i in np.flatnonzero(np.isfinite(gp_prior.length_scales)):
+        guess = float(np.clip(gp_prior.length_scales[i] / span[i],
+                              lo_global, hi_global))
+        lo = max(lo_global, guess / gp_prior.bounds_factor)
+        hi = min(hi_global, guess * gp_prior.bounds_factor)
+        if lo < hi:
+            initial[i], lower[i], upper[i] = guess, lo, hi
+    amplitude = 1.0
+    if gp_prior.signal_variance is not None:
+        amplitude = float(np.clip(
+            gp_prior.signal_variance / (y_scale ** 2),
+            CONSTANT_VALUE_BOUNDS[0] * 10, CONSTANT_VALUE_BOUNDS[1] / 10,
+        ))
+    return initial, np.column_stack([lower, upper]), amplitude
+
+
 def _fit_gp(
     observations: Sequence[Observation],
     bounds: np.ndarray,
     noise_variance: float,
     *,
     random_state: int,
+    gp_prior: Optional[GPPrior] = None,
 ) -> tuple[GaussianProcessRegressor, float, float, float]:
     """Fit a normalized Gaussian process to the current observations.
 
@@ -677,6 +749,11 @@ def _fit_gp(
         Estimated observation-noise variance.
     random_state : int
         Seed used by the Gaussian-process optimizer.
+    gp_prior : GPPrior, optional
+        Hyperparameters learned in an earlier stage. The first attempt starts
+        from them and restricts the known length-scales to a band around
+        them. If that attempt emits any fit warning, the GP is refitted with
+        the ordinary, unconstrained bounds and only THAT fit's warnings count.
     Returns
     -------
     tuple[sklearn.gaussian_process.GaussianProcessRegressor, float, float, float]
@@ -698,44 +775,136 @@ def _fit_gp(
 
     dimension = bounds.shape[0]
 
-    kernel = (
-        ConstantKernel(1.0, constant_value_bounds=(1e-6, 1e3))
-        * Matern(
-            length_scale=np.full(dimension, 0.3),
-            length_scale_bounds=(0.05, 20.0),
-            nu=1.5,
-        )
-        + WhiteKernel(
-            noise_level=min(noise_variance_normalized, 0.5),
-            noise_level_bounds=(max(noise_variance_normalized * 0.25, 1e-6), 2.0),
-        )
-    )
-
-    gp = GaussianProcessRegressor(
-        kernel=kernel,
-        alpha=1e-10,
-        normalize_y=False,
-        n_restarts_optimizer=8,
-        random_state=int(random_state),
-    )
-    # A fitted kernel with bound-related ConvergenceWarnings is not treated as
-    # trustworthy for selecting a KG point or reporting a model minimum.
-    # Capture *any* fit warning, including constant_value and length_scale,
-    # without hiding errors (which continue to propagate as exceptions).
-    with warnings.catch_warnings(record=True) as caught:
-        warnings.simplefilter("always")
-        gp.fit(X, y_normalized)
-    if caught:
-        raise GPFitWarning(
-            [f"{warning.category.__name__}: {warning.message}" for warning in caught]
+    def build_kernel(initial_ls, ls_bounds, amplitude):
+        return (
+            ConstantKernel(amplitude, constant_value_bounds=CONSTANT_VALUE_BOUNDS)
+            * Matern(
+                length_scale=initial_ls,
+                length_scale_bounds=ls_bounds,
+                nu=1.5,
+            )
+            + WhiteKernel(
+                noise_level=min(noise_variance_normalized, 0.5),
+                noise_level_bounds=(max(noise_variance_normalized * 0.25, 1e-6), 2.0),
+            )
         )
 
-    return (
-        gp,
-        y_offset,
-        y_scale,
-        noise_variance_normalized,
+    default_kernel = build_kernel(
+        np.full(dimension, 0.3), LENGTH_SCALE_BOUNDS, 1.0,
     )
+    attempts = []
+    if gp_prior is not None:
+        initial_ls, ls_bounds, amplitude = _prior_kernel_settings(
+            gp_prior, bounds, y_scale,
+        )
+        attempts.append((build_kernel(initial_ls, ls_bounds, amplitude), 4))
+    attempts.append((default_kernel, 8))
+
+    caught: list = []
+    for kernel, restarts in attempts:
+        gp = GaussianProcessRegressor(
+            kernel=kernel,
+            alpha=1e-10,
+            normalize_y=False,
+            n_restarts_optimizer=restarts,
+            random_state=int(random_state),
+        )
+        # A fitted kernel with bound-related ConvergenceWarnings is not treated
+        # as trustworthy for selecting a KG point or reporting a model minimum.
+        # Capture *any* fit warning, including constant_value and length_scale,
+        # without hiding errors (which continue to propagate as exceptions).
+        with warnings.catch_warnings(record=True) as caught:
+            warnings.simplefilter("always")
+            gp.fit(X, y_normalized)
+        if not caught:
+            return (
+                gp,
+                y_offset,
+                y_scale,
+                noise_variance_normalized,
+            )
+    raise GPFitWarning(
+        [f"{warning.category.__name__}: {warning.message}" for warning in caught]
+    )
+
+
+def extract_gp_prior(
+    observations: Sequence[Observation],
+    bounds: Sequence[Sequence[float]],
+    *,
+    random_state: int = 0,
+    gp_prior: Optional[GPPrior] = None,
+    bounds_factor: float = 4.0,
+) -> Optional[GPPrior]:
+    """Fit the GP to the observations and return its hyperparameters.
+
+    Length-scales are converted to physical units. A length-scale that sits
+    at either default bound carries no information (irrelevant or
+    unresolved dimension) and is returned as ``nan``. Returns ``None`` if the
+    fit warns or fails, so a poor fit is never passed on to a later stage.
+    """
+    b = _validate_bounds(bounds)
+    try:
+        noise_variance = estimate_noise_variance(observations)
+        gp, _, y_scale, _ = _fit_gp(
+            observations, b, noise_variance,
+            random_state=random_state, gp_prior=gp_prior,
+        )
+        amplitude = float(gp.kernel_.k1.k1.constant_value)
+        ls_unit = np.broadcast_to(
+            np.atleast_1d(gp.kernel_.k1.k2.length_scale).astype(float),
+            (b.shape[0],),
+        ).copy()
+    except (GPFitWarning, RuntimeError, ValueError, AttributeError):
+        return None
+    lo, hi = LENGTH_SCALE_BOUNDS
+    ls_phys = ls_unit * (b[:, 1] - b[:, 0])
+    ls_phys[(ls_unit <= lo * 1.05) | (ls_unit >= hi * 0.95)] = np.nan
+    signal_variance = amplitude * y_scale ** 2
+    if not np.isfinite(signal_variance) or signal_variance <= 0:
+        signal_variance = None
+    return GPPrior(
+        length_scales=ls_phys,
+        signal_variance=signal_variance,
+        bounds_factor=bounds_factor,
+    )
+
+
+def trust_region_bounds(
+    bounds: Sequence[Sequence[float]],
+    center: Sequence[float],
+    gp_prior: GPPrior,
+    *,
+    n_length_scales: float = 3.0,
+    min_fraction: float = 0.15,
+) -> np.ndarray:
+    """Shrink the search bounds to a window around ``center``.
+
+    Per dimension the half-width is ``n_length_scales`` times the prior's
+    fitted length-scale, but never less than ``min_fraction`` of that
+    dimension's full range. The window is intersected with ``bounds``.
+    Dimensions without a finite length-scale keep their full range.
+    """
+    b = _validate_bounds(bounds)
+    c = _validate_coordinate(center, b)
+    if gp_prior.length_scales.shape != (b.shape[0],):
+        raise ValueError("gp_prior dimension does not match bounds.")
+    if not np.isfinite(n_length_scales) or n_length_scales <= 0:
+        raise ValueError("n_length_scales must be finite and > 0.")
+    if not np.isfinite(min_fraction) or not 0 < min_fraction <= 1:
+        raise ValueError("min_fraction must be in (0, 1].")
+    span = b[:, 1] - b[:, 0]
+    known = np.isfinite(gp_prior.length_scales)
+    half = np.where(
+        known,
+        np.maximum(n_length_scales * np.where(known, gp_prior.length_scales, 0.0),
+                   min_fraction * span),
+        span,
+    )
+    return np.column_stack([
+        np.maximum(b[:, 0], c - half),
+        np.minimum(b[:, 1], c + half),
+    ])
 
 
 def _posterior_covariance_with_candidate(
@@ -788,6 +957,7 @@ def gp_kg_next_coordinate(
     n_decision_points: int = 1024,
     quadrature_order: int = 15,
     random_state: int = 0,
+    gp_prior: Optional[GPPrior] = None,
 ) -> tuple[np.ndarray, float, float]:
     """
     Choose the next coordinate using an approximate correlated
@@ -842,6 +1012,7 @@ def gp_kg_next_coordinate(
         b,
         noise_variance,
         random_state=random_state,
+        gp_prior=gp_prior,
     )
 
     observed_unit = np.vstack(
@@ -1033,6 +1204,7 @@ def next_coordinate_with_warning_recovery(
     n_candidate_points: int = 192,
     n_decision_points: int = 1024,
     random_state: int = 0,
+    gp_prior: Optional[GPPrior] = None,
 ) -> NextCoordinate:
     """Use GP/KG normally; choose a random point when GP fitting warns.
 
@@ -1049,6 +1221,7 @@ def next_coordinate_with_warning_recovery(
             n_candidate_points=n_candidate_points,
             n_decision_points=n_decision_points,
             random_state=random_state,
+            gp_prior=gp_prior,
         )
     except GPFitWarning as problem:
         return random_exploration_after_gp_warning(
@@ -1072,6 +1245,7 @@ def _model_minimum_or_best_measurement(
     *,
     random_state: int,
     n_points: int = 8192,
+    gp_prior: Optional[GPPrior] = None,
 ) -> tuple[np.ndarray, float, bool, tuple[str, ...]]:
     """Never use an invalid GP fit to choose the final destination.
 
@@ -1082,6 +1256,7 @@ def _model_minimum_or_best_measurement(
     try:
         x, y = _estimate_final_minimum(
             observations, bounds, random_state=random_state, n_points=n_points,
+            gp_prior=gp_prior,
         )
     except GPFitWarning as problem:
         best = min(observations, key=lambda obs: obs.metric)
@@ -1119,6 +1294,7 @@ def _print_minimum_estimate(
     *,
     random_state: int,
     n_points: int = 1024,
+    gp_prior: Optional[GPPrior] = None,
 ) -> None:
     """Print current best observation and the GP posterior-mean minimum.
 
@@ -1135,6 +1311,7 @@ def _print_minimum_estimate(
     try:
         x_est, value_est, fit_ok, _ = _model_minimum_or_best_measurement(
             observations, bounds, random_state=random_state, n_points=n_points,
+            gp_prior=gp_prior,
         )
     except Exception as exc:
         # Reporting must not introduce a new failure mode for an experiment.
@@ -1165,6 +1342,7 @@ def _estimate_final_minimum(
     *,
     random_state: int,
     n_points: int = 8192,
+    gp_prior: Optional[GPPrior] = None,
 ) -> tuple[np.ndarray, float]:
     """Estimate the final minimum from the fitted posterior mean.
 
@@ -1190,6 +1368,7 @@ def _estimate_final_minimum(
         bounds,
         noise_variance,
         random_state=random_state,
+        gp_prior=gp_prior,
     )
 
     dimension = bounds.shape[0]
@@ -1240,11 +1419,16 @@ def search_minimum(
     ] = None,
     verbose: int | bool = 2,
     minimum_estimate_points: int = 1024,
+    gp_prior: Optional[GPPrior] = None,
 ) -> SearchResult:
     """Sequentially search for a noisy minimum.
 
     Parameters
     ----------
+    gp_prior:
+        Optional ``GPPrior`` from an earlier stage (``SearchResult.gp_prior``).
+        Warm-starts every GP fit; see ``_fit_gp``.
+
     accuracy:
         Stop when the current one-step Knowledge Gradient is below this value.
         Units are the CURRENT units returned by extract_metrics().
@@ -1407,6 +1591,7 @@ def search_minimum(
                         observations, b,
                         random_state=random_state + len(observations),
                         n_points=minimum_estimate_points,
+                        gp_prior=gp_prior,
                     )
                 else:
                     _print_best_measured(observations)
@@ -1450,6 +1635,7 @@ def search_minimum(
                 n_candidate_points=n_candidate_points,
                 n_decision_points=n_decision_points,
                 random_state=random_state + len(observations),
+                gp_prior=gp_prior,
             )
         except RandomExplorationExhausted as exc:
             # No valid *new* random point remains on the configured grid.
@@ -1463,6 +1649,7 @@ def search_minimum(
         if not proposal.random_exploration and proposal.kg < accuracy:
             _, _, fit_ok, fit_warnings = _model_minimum_or_best_measurement(
                 observations, b, random_state=random_state + 99999,
+                gp_prior=gp_prior,
             )
             if fit_ok:
                 kg = proposal.kg
@@ -1507,6 +1694,7 @@ def search_minimum(
 
     final_coordinate, final_value, model_fit_ok, final_warnings = _model_minimum_or_best_measurement(
         observations, b, random_state=random_state + 99999,
+        gp_prior=gp_prior,
     )
     gp_warnings.extend(final_warnings)
     if final_warnings and verbose:
@@ -1530,4 +1718,8 @@ def search_minimum(
         random_explorations=random_explorations,
         model_fit_ok=model_fit_ok,
         gp_warnings=tuple(gp_warnings),
+        gp_prior=extract_gp_prior(
+            observations, b, random_state=random_state + 99999,
+            gp_prior=gp_prior,
+        ),
     )

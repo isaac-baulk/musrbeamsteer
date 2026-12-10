@@ -15,7 +15,11 @@ import pandas as pd
 from .acquisition import make_live_ibex_dae_acquire, make_synthetic_acquire
 from .benchmarking import BenchmarkRecorder
 from .bluesky_integration import minimize_plan
-from .gp_kg_minimizer import gaussian_initial_coordinates
+from .gp_kg_minimizer import (
+    GPPrior,
+    gaussian_initial_coordinates,
+    trust_region_bounds,
+)
 from .isis_dae import AcquisitionDuration, make_live_dae
 from .live_monitor import live_metric_monitor
 from .musr_metrics import (
@@ -66,7 +70,7 @@ class MetricConfig:
 @dataclass
 class SyntheticConfig:
     """Synthetic beamline geometry and Kubo--Toyabe simulation settings."""
-    center: list[float] = field(default_factory=lambda: [0.1, -0.3, 0.2, -0.3, 8.0])
+    center: list[float] = field(default_factory=lambda: [0.1, -0.3, 44.0, 59.0, 8.0])
     min_beam_sigma_mm: float = 2.0
     sample_half_width_mm: float = 5.0
     aperture_half_width_mm: float | None = None
@@ -149,6 +153,20 @@ class SteeringConfig:
     minimum_estimate_points: int = 1024
     random_seed: int = 20261023
 
+    # Reuse what an earlier stage learned when the same motors are optimised
+    # again (e.g. the second steering pass).
+    # warm_start_gp: start the GP fit from the earlier fitted length-scales and
+    #   keep them within [l/f, l*f] (f = warm_start_bounds_factor); if that
+    #   constrained fit warns, the ordinary unconstrained fit is used instead.
+    # trust_region: shrink the search window of a revisited motor to
+    #   +/- trust_region_length_scales fitted length-scales around its current
+    #   position (never below trust_region_min_fraction of the safe range).
+    warm_start_gp: bool = True
+    warm_start_bounds_factor: float = 4.0
+    trust_region: bool = False
+    trust_region_length_scales: float = 3.0
+    trust_region_min_fraction: float = 0.15
+
     metric: MetricConfig = field(default_factory=MetricConfig)
     synthetic: SyntheticConfig = field(default_factory=SyntheticConfig)
     live_plot: LivePlotConfig = field(default_factory=LivePlotConfig)
@@ -168,6 +186,21 @@ class SteeringConfig:
             or not 0 <= self.initial_edge_margin_fraction < 0.5
         ):
             raise ValueError("initial_edge_margin_fraction must be in [0, 0.5)")
+        if (
+            not np.isfinite(self.warm_start_bounds_factor)
+            or self.warm_start_bounds_factor <= 1
+        ):
+            raise ValueError("warm_start_bounds_factor must be finite and > 1")
+        if (
+            not np.isfinite(self.trust_region_length_scales)
+            or self.trust_region_length_scales <= 0
+        ):
+            raise ValueError("trust_region_length_scales must be finite and > 0")
+        if (
+            not np.isfinite(self.trust_region_min_fraction)
+            or not 0 < self.trust_region_min_fraction <= 1
+        ):
+            raise ValueError("trust_region_min_fraction must be in (0, 1]")
         if not self.use_synthetic_motors and (
             self.pv_df["setpoint_pv"].eq("").any() or self.pv_df["readback_pv"].eq("").any()
         ):
@@ -576,6 +609,11 @@ def make_plan(config: SteeringConfig | None = None):
             full_position[index] = float((yield from bps.rd(motor)))
         total_measurements = 0
         optimised_indices: set[int] = set()
+        # Learned from earlier stages: physical-unit GP length-scales per motor
+        # and the signal variance per metric (used only as a starting value).
+        learned_length_scales: dict[str, float] = {}
+        learned_signal_variance: dict[str, float] = {}
+        window_trusted: set[str] = set()
         try:
             for (
                 stage_number, selector, noise_multiplier, indices, bounds, metric,
@@ -587,13 +625,67 @@ def make_plan(config: SteeringConfig | None = None):
                     else rows[index].initial_guess
                     for index in indices
                 ]
+                # Reuse GP knowledge from earlier stages for motors that were
+                # already optimised: warm-start the GP and shrink the window.
+                stage_metric_name = rows[indices[0]].metric
+                stage_bounds = bounds
+                stage_offsets = cfg.steering_initial_design_offsets
+                stage_prior = None
+                known_ls = np.array([
+                    learned_length_scales.get(rows[index].name, np.nan)
+                    for index in indices
+                ])
+                if np.any(np.isfinite(known_ls)) and (
+                    cfg.warm_start_gp or cfg.trust_region
+                ):
+                    earlier = GPPrior(
+                        known_ls,
+                        signal_variance=learned_signal_variance.get(stage_metric_name),
+                        bounds_factor=cfg.warm_start_bounds_factor,
+                    )
+                    if cfg.warm_start_gp:
+                        stage_prior = earlier
+                    # Only shrink around a motor whose earlier stage converged
+                    # with a clean GP fit; otherwise the window could trap the
+                    # search around a point that was never the optimum.
+                    trusted = np.array([
+                        rows[index].name in window_trusted for index in indices
+                    ])
+                    window_ls = np.where(trusted, known_ls, np.nan)
+                    if cfg.trust_region and np.any(np.isfinite(window_ls)):
+                        full = np.asarray(bounds, dtype=float)
+                        centre = np.clip(full_position[indices], full[:, 0], full[:, 1])
+                        window = trust_region_bounds(
+                            full, centre, GPPrior(window_ls),
+                            n_length_scales=cfg.trust_region_length_scales,
+                            min_fraction=cfg.trust_region_min_fraction,
+                        )
+                        stage_bounds = [tuple(float(v) for v in w) for w in window]
+                        narrowed = (window[:, 0] > full[:, 0]) | (window[:, 1] < full[:, 1])
+                        clearance = np.minimum(centre - window[:, 0], window[:, 1] - centre)
+                        # Keep the steering cross well inside the narrowed window.
+                        stage_offsets = dict(cfg.steering_initial_design_offsets)
+                        for k, index in enumerate(indices):
+                            name = rows[index].name
+                            if narrowed[k] and name in stage_offsets:
+                                stage_offsets[name] = min(
+                                    stage_offsets[name], 0.5 * float(clearance[k])
+                                )
+                        if np.any(narrowed):
+                            print(
+                                "Trust-region window from earlier fit: "
+                                + ", ".join(
+                                    f"{rows[index].name} [{w[0]:.4g}, {w[1]:.4g}]"
+                                    for index, w in zip(indices, window)
+                                )
+                            )
                 initial_points = _initial_coordinates_for_stage(
                     [rows[index].name for index in indices],
-                    bounds,
+                    stage_bounds,
                     initial_center,
                     precisions,
                     edge_margin_fraction=cfg.initial_edge_margin_fraction,
-                    steering_offsets=cfg.steering_initial_design_offsets,
+                    steering_offsets=stage_offsets,
                     random_state=cfg.random_seed + stage_number,
                     use_steering_cross=all(
                         rows[index].type == "steering" for index in indices
@@ -632,7 +724,8 @@ def make_plan(config: SteeringConfig | None = None):
                 try:
                     result = yield from minimize_plan(
                         motors=[motors[index] for index in indices],
-                        bounds=bounds,
+                        bounds=stage_bounds,
+                        gp_prior=stage_prior,
                         acquire=acquire_group,
                         extract_metrics=metric,
                         accuracy_noise_multiplier=noise_multiplier,
@@ -656,6 +749,19 @@ def make_plan(config: SteeringConfig | None = None):
                         metric.deactivate()
                 total_measurements += result.n_measurements
                 optimised_indices.update(indices)
+                if result.gp_prior is not None:
+                    for k, index in enumerate(indices):
+                        value = float(result.gp_prior.length_scales[k])
+                        if np.isfinite(value):
+                            learned_length_scales[rows[index].name] = value
+                            if result.converged and result.model_fit_ok:
+                                window_trusted.add(rows[index].name)
+                            else:
+                                window_trusted.discard(rows[index].name)
+                    if result.gp_prior.signal_variance is not None:
+                        learned_signal_variance[stage_metric_name] = float(
+                            result.gp_prior.signal_variance
+                        )
                 for index, motor in enumerate(motors):
                     full_position[index] = float((yield from bps.rd(motor)))
         finally:

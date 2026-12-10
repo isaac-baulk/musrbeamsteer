@@ -20,6 +20,7 @@ from typing import Any
 import numpy as np
 
 from .gp_kg_minimizer import (
+    GPPrior, extract_gp_prior,
     Observation, SearchResult, _validate_bounds, _validate_minimum_step_sizes,
     _validate_precisions, _validate_coordinate, _round_coordinate,
     default_initial_coordinates,
@@ -54,6 +55,7 @@ def minimize_plan(
     final_position: str = "best_measured",
     verbose: int | bool = 2,
     minimum_estimate_points: int = 1024,
+    gp_prior: GPPrior | None = None,
 ):
     """Optimise arbitrary Ophyd positioners using RunEngine-compatible plans.
 
@@ -81,6 +83,11 @@ def minimize_plan(
     ``minimum_estimate_points`` Sobol points; these never move devices. A GP
     warning suppresses untrusted model estimates. No nested RunEngine or
     ``genie_python`` commands are used.
+    ``gp_prior`` (optional) warm-starts every GP fit with hyperparameters
+    from an earlier stage, i.e. a previous result's ``gp_prior``. Its
+    length-scales are in physical units and must be given for THIS call's
+    dimensions (``nan`` for dimensions with no information). The returned
+    result's ``gp_prior`` holds this stage's final fitted hyperparameters.
     """
     import bluesky.plan_stubs as bps
 
@@ -186,6 +193,7 @@ def minimize_plan(
                         observations, b,
                         random_state=random_state + len(observations),
                         n_points=minimum_estimate_points,
+                        gp_prior=gp_prior,
                     )
                 else:
                     _print_best_measured(observations)
@@ -216,6 +224,13 @@ def minimize_plan(
 
         _recompute_all_metrics(observations, extract_metrics)
 
+        if gp_prior is not None and verbose:
+            print(
+                "Warm-starting GP from earlier stage: length-scales "
+                f"{np.array2string(gp_prior.length_scales, precision=4)} "
+                f"(physical units, nan = no information)"
+            )
+
         initial_noise_std = math.sqrt(estimate_noise_variance(observations))
         if accuracy_noise_multiplier is not None:
             accuracy_threshold = accuracy_noise_multiplier * initial_noise_std
@@ -239,6 +254,7 @@ def minimize_plan(
                     n_candidate_points=n_candidate_points,
                     n_decision_points=n_decision_points,
                     random_state=random_state + len(observations),
+                    gp_prior=gp_prior,
                 )
             except RandomExplorationExhausted as exc:
                 # A fully sampled discretised search space cannot supply
@@ -252,6 +268,7 @@ def minimize_plan(
             if not proposal.random_exploration and proposal.kg < accuracy_threshold:
                 _, _, fit_ok, fit_warnings = _model_minimum_or_best_measurement(
                     observations, b, random_state=random_state + 99999,
+                    gp_prior=gp_prior,
                 )
                 if fit_ok:
                     kg = proposal.kg
@@ -286,7 +303,8 @@ def minimize_plan(
 
         _recompute_all_metrics(observations, extract_metrics)
         model_position, model_value, model_fit_ok, final_warnings = _model_minimum_or_best_measurement(
-            observations, b, random_state=random_state + 99999
+            observations, b, random_state=random_state + 99999,
+            gp_prior=gp_prior,
         )
         gp_warnings.extend(final_warnings)
         if final_warnings and verbose:
@@ -299,6 +317,10 @@ def minimize_plan(
             converged=converged and model_fit_ok, observations=observations, kg=kg,
             random_explorations=random_explorations,
             model_fit_ok=model_fit_ok, gp_warnings=tuple(gp_warnings),
+            gp_prior=extract_gp_prior(
+                observations, b, random_state=random_state + 99999,
+                gp_prior=gp_prior,
+            ),
         )
         if result.converged:
             print(
