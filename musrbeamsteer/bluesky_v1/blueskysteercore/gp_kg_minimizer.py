@@ -1309,11 +1309,12 @@ def _print_minimum_estimate(
 ) -> None:
     """Print current best observation and the GP posterior-mean minimum.
 
-    This is diagnostic only: the reported GP coordinate is *not* sent to a
-    motor. Its predicted value is an approximation over Sobol points plus
-    previously observed coordinates. The next acquisition is still chosen by
-    KG, or randomly if fitting warns. If fitting warns, the only defensible
-    estimate is the best measured coordinate.
+    The progress estimate is diagnostic only and is not sent to a motor.
+    Its predicted value is an approximation over Sobol points plus previously
+    observed coordinates. The final motor position is selected separately.
+    The next acquisition is still chosen by KG, or randomly if fitting warns.
+    If fitting warns, the only defensible estimate is the best measured
+    coordinate.
 
     Fit with the same seed as the NEXT KG iteration. That way a bound warning
     here is consistent with warning-triggered exploration on the next step.

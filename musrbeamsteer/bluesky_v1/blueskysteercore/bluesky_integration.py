@@ -82,11 +82,11 @@ def minimize_plan(
     If the final GP still warns, the best measured point is returned.
     On exceptions the starting motor values are restored when possible.
     ``verbose`` controls progress reporting: 0 = quiet, 1 = measurements,
-    best measured coordinate and fit warnings, 2 = level 1 plus GP-predicted
-    minimum and proposal diagnostics. True/False map to 2/0 for compatibility.
-    Only level 2 runs the extra progress GP fits using
-    ``minimum_estimate_points`` Sobol points; these never move devices. A GP
-    warning suppresses untrusted model estimates. No nested RunEngine or
+    best measured coordinate, final GP minimum and fit warnings, 2 = level 1
+    plus interim GP-predicted minima and proposal diagnostics. True/False map
+    to 2/0 for compatibility. Only level 2 runs the extra progress GP fits
+    using ``minimum_estimate_points`` Sobol points; these never move devices.
+    A GP warning suppresses untrusted model estimates. No nested RunEngine or
     ``genie_python`` commands are used.
     ``accuracy_fraction`` (optional) makes the KG stopping threshold a fixed
     FRACTION OF THE SIGNAL FOUND, in metric units, re-evaluated every
@@ -357,10 +357,42 @@ def minimize_plan(
                 f"Required accuracy reached: optimum found "
                 f"(KG={result.kg:.6g} < accuracy={accuracy_threshold:.6g})."
             )
+        best = min(observations, key=lambda o: o.metric)
+        if verbose:
+            print(
+                "Final best measured point: "
+                f"x={np.array2string(best.coordinate, precision=5)}, "
+                f"metric={best.metric:.8g}"
+            )
+            if model_fit_ok:
+                print(
+                    "Final GP posterior-mean minimum: "
+                    f"x={np.array2string(model_position, precision=5)}, "
+                    f"predicted_metric={model_value:.8g}"
+                )
+            else:
+                print(
+                    "Final GP posterior-mean minimum unavailable; "
+                    "using the best measured point."
+                )
         if final_position == "model":
+            if verbose:
+                destination = (
+                    "GP posterior-mean minimum"
+                    if model_fit_ok
+                    else "best measured point (GP fit untrusted)"
+                )
+                print(
+                    f"Moving to {destination}: "
+                    f"x={np.array2string(model_position, precision=5)}"
+                )
             yield from move_to(model_position)
         elif final_position == "best_measured":
-            best = min(observations, key=lambda o: o.metric)
+            if verbose:
+                print(
+                    "Moving to best measured point: "
+                    f"x={np.array2string(best.coordinate, precision=5)}"
+                )
             yield from move_to(best.coordinate)
         return result
     except Exception:

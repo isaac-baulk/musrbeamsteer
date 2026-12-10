@@ -123,6 +123,16 @@ def test_interstage_gp_warm_start_is_disabled_by_default():
     assert not config.trust_region
 
 
+def test_final_position_defaults_to_best_measured_and_is_validated():
+    config = example.SteeringConfig()
+    assert config.final_position == "best_measured"
+    config.validate()
+
+    config.final_position = "posterior_mean"
+    with pytest.raises(ValueError, match="final_position"):
+        config.validate()
+
+
 def test_legacy_stage_without_shape_remains_valid():
     example.SteeringConfig(
         optimisation_stages=(("steering", 1.0),)

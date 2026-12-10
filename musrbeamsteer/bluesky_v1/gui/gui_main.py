@@ -18,6 +18,7 @@ import ast
 import pandas as pd
 from musrbeamsteer.bluesky_v1.blueskysteercore.isis_dae import AcquisitionDuration
 from musrbeamsteer.bluesky_v1.blueskysteercore.musr_steering_main import (
+    FinalPosition,
     INITIAL_COORDINATE_SHAPES,
     InitialCoordinateShape,
     LivePlotConfig,
@@ -32,6 +33,11 @@ from musrbeamsteer.bluesky_v1.gui.video_export import write_mp4
 
 from bluesky import RunEngine
 from bluesky.utils import RunEngineInterrupted
+
+FINAL_POSITION_LABELS: dict[str, FinalPosition] = {
+    "Best measured point": "best_measured",
+    "GP posterior-mean minimum": "model",
+}
 
 
 def set_children_state(container: tk.Widget, enabled: bool) -> None:
@@ -86,6 +92,7 @@ class SteeringConfigGUI(tk.Tk):
         self.initial_repeats = tk.IntVar(value=3)
         self.verbose = tk.IntVar(value=2)
         self.min_estimate_points = tk.IntVar(value=1024)
+        self.final_position = tk.StringVar(value="Best measured point")
         self.metric_alpha = tk.DoubleVar(value=1.0)
         self.background_asym = tk.DoubleVar(value=0.2)
         self.metric_rebin = tk.IntVar(value=1)
@@ -341,10 +348,19 @@ class SteeringConfigGUI(tk.Tk):
         self._add_row(self.tab_optimiser, 4, "Minimum Estimate Points (Verbose=2):", self.min_est_entry)
         self._add_row(self.tab_optimiser, 5, "Metric Alpha:", ttk.Entry(self.tab_optimiser, textvariable=self.metric_alpha))
         self._add_row(self.tab_optimiser, 6, "Background Asymmetry:", ttk.Entry(self.tab_optimiser, textvariable=self.background_asym))
+        self._add_row(
+            self.tab_optimiser, 7, "Final Motor Position:",
+            ttk.Combobox(
+                self.tab_optimiser,
+                textvariable=self.final_position,
+                values=tuple(FINAL_POSITION_LABELS),
+                state="readonly",
+            ),
+        )
 
         # Stopping threshold
         thresh_frame = ttk.LabelFrame(self.tab_optimiser, text="Stopping Threshold", padding=8)
-        thresh_frame.grid(row=7, column=0, columnspan=2, sticky="ew", pady=(10, 0))
+        thresh_frame.grid(row=8, column=0, columnspan=2, sticky="ew", pady=(10, 0))
         self._add_row(
             thresh_frame, 0, "Mode:",
             ttk.Combobox(thresh_frame, textvariable=self.accuracy_mode,
@@ -612,6 +628,7 @@ class SteeringConfigGUI(tk.Tk):
             initial_repeats=self.initial_repeats.get(),
             verbose=self.verbose.get(),
             minimum_estimate_points=self.min_estimate_points.get(),
+            final_position=FINAL_POSITION_LABELS[self.final_position.get()],
             random_seed=self.random_seed.get(),
             metric=metric_cfg,
             synthetic=synthetic_cfg,

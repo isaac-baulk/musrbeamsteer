@@ -37,6 +37,7 @@ from .synthetic import (
 )
 
 InitialCoordinateShape = Literal["grid", "cross", "gaussian"]
+FinalPosition = Literal["best_measured", "model"]
 INITIAL_COORDINATE_SHAPES: tuple[InitialCoordinateShape, ...] = (
     "grid",
     "cross",
@@ -190,6 +191,7 @@ class SteeringConfig:
     initial_repeats: int = 3
     verbose: int = 2
     minimum_estimate_points: int = 1024
+    final_position: FinalPosition = "best_measured"
     random_seed: int = 20261023
 
     # Optional reuse of learned information when a motor is optimised again.
@@ -228,6 +230,10 @@ class SteeringConfig:
             raise ValueError("initial_edge_margin_fraction must be in [0, 0.5)")
         if self.accuracy_mode is not None and self.accuracy_mode not in ("noise", "fraction"):
             raise ValueError("accuracy_mode must be 'noise', 'fraction', or None")
+        if self.final_position not in ("best_measured", "model"):
+            raise ValueError(
+                "final_position must be 'best_measured' or 'model'"
+            )
         if not np.isfinite(self.accuracy_baseline):
             raise ValueError("accuracy_baseline must be finite")
         if (
@@ -954,7 +960,7 @@ def make_plan(config: SteeringConfig | None = None):
                         minimum_step_sizes=minimum_steps,
                         precisions=precisions,
                         settle_seconds=settle_seconds,
-                        final_position="best_measured",
+                        final_position=cfg.final_position,
                         random_state=cfg.random_seed + stage_number,
                         verbose=cfg.verbose,
                         minimum_estimate_points=cfg.minimum_estimate_points,

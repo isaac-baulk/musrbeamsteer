@@ -16,6 +16,7 @@ def test_json_export_includes_all_config_fields_and_nested_values(tmp_path):
 
     assert set(exported) == {field.name for field in fields(config)}
     assert exported["duration"] == {"unit": "events", "value": 1_000_000}
+    assert exported["final_position"] == "best_measured"
     assert exported["optimisation_stages"][0] == ["steering", 1.0, "grid"]
     assert len(exported["pv_df"]) == len(config.pv_df)
     assert isinstance(exported["pv_df"][0]["safe_bounds"], list)

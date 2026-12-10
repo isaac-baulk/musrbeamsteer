@@ -78,6 +78,26 @@ def test_bluesky_reports_best_and_model_after_every_sequential_measurement(monke
     assert motor.value == pytest.approx(float(positions[-1][0]))
 
 
+def test_final_gp_minimum_is_reported_and_can_be_selected_as_destination(
+    monkeypatch, capsys
+):
+    install_fake_bluesky(monkeypatch)
+    set_simple_gp(monkeypatch)
+    motor = FakeMotor(0.0)
+    positions = []
+    result = consume(integration.minimize_plan(
+        [motor], [(-1.0, 1.0)], fake_acquire(positions), objective_records,
+        initial_coordinates=[(0.0,), (0.5,)], initial_repeats=2,
+        max_measurements=5, final_position="model", verbose=1,
+    ))
+
+    out = capsys.readouterr().out
+    assert "Final GP posterior-mean minimum: x=[0.31], predicted_metric=0.0123" in out
+    assert "Moving to GP posterior-mean minimum: x=[0.31]" in out
+    assert result.model_fit_ok
+    assert motor.value == pytest.approx(0.31)
+
+
 def test_noise_multiplier_derives_accuracy_from_initial_repeats(monkeypatch, capsys):
     install_fake_bluesky(monkeypatch)
     set_simple_gp(monkeypatch)
