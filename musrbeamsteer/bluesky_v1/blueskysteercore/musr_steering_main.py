@@ -140,10 +140,10 @@ class SteeringConfig:
 
     pv_df: pd.DataFrame = field(default_factory=default_pv_df)
     optimisation_stages: tuple[OptimisationStage, ...] = (
-        ("steering", 0.05, "grid"),
-        ("focusing", 0.1, "cross"),
-        ("collimation", 0.1, "gaussian"),
-        ("steering", 0.1, "cross"),
+        ("steering", 1.0, "grid"),
+        ("focusing", 0.25, "cross"),
+        ("collimation", 0.25, "gaussian"),
+        ("steering", 0.25, "cross"),
     )
 
     move_timeout_seconds: float = 30.0
