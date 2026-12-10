@@ -56,6 +56,9 @@ def minimize_plan(
     verbose: int | bool = 2,
     minimum_estimate_points: int = 1024,
     gp_prior: GPPrior | None = None,
+    accuracy_fraction: float | None = None,
+    accuracy_baseline: float = 0.0,
+    accuracy_floor_noise_multiplier: float = 0.1,
 ):
     """Optimise arbitrary Ophyd positioners using RunEngine-compatible plans.
 
@@ -83,6 +86,15 @@ def minimize_plan(
     ``minimum_estimate_points`` Sobol points; these never move devices. A GP
     warning suppresses untrusted model estimates. No nested RunEngine or
     ``genie_python`` commands are used.
+    ``accuracy_fraction`` (optional) makes the KG stopping threshold a fixed
+    FRACTION OF THE SIGNAL FOUND, in metric units, re-evaluated every
+    iteration: ``max(fraction * |best_metric - accuracy_baseline|,
+    accuracy_floor_noise_multiplier * noise_sigma)``. ``accuracy_baseline`` is
+    the metric value meaning "no signal" (0 for metrics that vanish off the
+    sample). Because the tolerance does not depend on the noise level it keeps
+    the same meaning when the MEv per measurement changes; the noise term is
+    only a floor, since gains below the noise cannot be resolved. Mutually
+    exclusive with ``accuracy_noise_multiplier``.
     ``gp_prior`` (optional) warm-starts every GP fit with hyperparameters
     from an earlier stage, i.e. a previous result's ``gp_prior``. Its
     length-scales are in physical units and must be given for THIS call's
@@ -101,7 +113,22 @@ def minimize_plan(
     if callable(set_axis_labels):
         set_axis_labels([str(getattr(motor, "name", f"Axis {i + 1}"))
                          for i, motor in enumerate(motors)])
-    if accuracy_noise_multiplier is None:
+    if accuracy_fraction is not None:
+        if accuracy_noise_multiplier is not None:
+            raise ValueError(
+                "accuracy_fraction and accuracy_noise_multiplier are mutually exclusive"
+            )
+        if (not math.isfinite(accuracy_fraction)
+                or not 0 < accuracy_fraction <= 1
+                or not math.isfinite(accuracy_baseline)
+                or not math.isfinite(accuracy_floor_noise_multiplier)
+                or accuracy_floor_noise_multiplier < 0):
+            raise ValueError(
+                "accuracy_fraction must be in (0, 1]; accuracy_baseline must be "
+                "finite; accuracy_floor_noise_multiplier must be finite and >= 0"
+            )
+        invalid_accuracy = False
+    elif accuracy_noise_multiplier is None:
         invalid_accuracy = not math.isfinite(accuracy) or accuracy <= 0
     else:
         invalid_accuracy = (
@@ -246,6 +273,12 @@ def minimize_plan(
                     print(f"Random exploration stopped: {exc}")
                 break
 
+            if accuracy_fraction is not None:
+                best_metric = min(o.metric for o in observations)
+                accuracy_threshold = max(
+                    accuracy_fraction * abs(best_metric - accuracy_baseline),
+                    accuracy_floor_noise_multiplier * proposal.noise_std,
+                )
             # Check the final model before declaring convergence: a different
             # GP fit seed can reveal warnings even when the KG fit was clean.
             if not proposal.random_exploration and proposal.kg < accuracy_threshold:
