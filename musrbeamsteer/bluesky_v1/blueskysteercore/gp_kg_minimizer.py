@@ -58,7 +58,7 @@ from sklearn.gaussian_process.kernels import ConstantKernel, Matern, WhiteKernel
 
 
 # ARD length-scale bounds in unit-cube coordinates (used by every GP fit).
-LENGTH_SCALE_BOUNDS = (0.05, 20.0)
+LENGTH_SCALE_BOUNDS = (0.05, 5.0)
 CONSTANT_VALUE_BOUNDS = (1e-6, 1e3)
 
 

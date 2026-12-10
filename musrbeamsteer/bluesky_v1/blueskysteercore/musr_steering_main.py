@@ -128,12 +128,34 @@ class SteeringConfig:
     instrument: str = "MUSR_LONGITUDINAL"
 
     pv_df: pd.DataFrame = field(default_factory=default_pv_df)
-    optimisation_stages: tuple[tuple[str | int, float], ...] = (
-        ("steering", 1.0),
+
+    # ACCURACIES
+
+    accuracy_mode: str | None = "noise" # or noise to set as multiple of noise level in kg
+    accuracy_baseline: float = 0.0
+    """
+
+    fractions:
+    optimisation_stages=(
+        ("steering", 0.01),      # coarse first pass
+        ("focusing", 0.01),
+        ("collimation", 0.01),
+        ("steering", 0.005),     # final fine steering
+    )
+    """
+
+    optimisation_stages=(
+        ("steering", 1.0),      # coarse first pass
         ("focusing", 0.25),
         ("collimation", 0.25),
-        ("steering", 0.25),
+        ("steering", 0.25),     # final fine steering        
     )
+
+    # Stopping tolerance as a fraction of the signal found (metric units), e.g.
+    # 0.01 = stop when one more measurement is expected to improve the metric
+    # by < 1% of |best - accuracy_baseline|. When set it replaces the per-stage
+    # noise multipliers in optimisation_stages. accuracy_baseline is the metric
+    # value meaning "no signal" (0 if the metric vanishes off the sample).
 
     move_timeout_seconds: float = 30.0
     initial_edge_margin_fraction: float = 0.10
@@ -186,6 +208,10 @@ class SteeringConfig:
             or not 0 <= self.initial_edge_margin_fraction < 0.5
         ):
             raise ValueError("initial_edge_margin_fraction must be in [0, 0.5)")
+        if self.accuracy_mode is not None and self.accuracy_mode not in ("noise", "fraction"):
+            raise ValueError("accuracy_mode must be 'noise', 'fraction', or None")
+        if not np.isfinite(self.accuracy_baseline):
+            raise ValueError("accuracy_baseline must be finite")
         if (
             not np.isfinite(self.warm_start_bounds_factor)
             or self.warm_start_bounds_factor <= 1
@@ -614,6 +640,8 @@ def make_plan(config: SteeringConfig | None = None):
         learned_length_scales: dict[str, float] = {}
         learned_signal_variance: dict[str, float] = {}
         window_trusted: set[str] = set()
+
+        use_fraction = cfg.accuracy_mode == "fraction"
         try:
             for (
                 stage_number, selector, noise_multiplier, indices, bounds, metric,
@@ -728,7 +756,9 @@ def make_plan(config: SteeringConfig | None = None):
                         gp_prior=stage_prior,
                         acquire=acquire_group,
                         extract_metrics=metric,
-                        accuracy_noise_multiplier=noise_multiplier,
+                        accuracy_noise_multiplier=None if use_fraction else noise_multiplier,
+                        accuracy_fraction=noise_multiplier if use_fraction else None,
+                        accuracy_baseline=cfg.accuracy_baseline,
                         initial_coordinates=initial_points,
                         initial_repeats=cfg.initial_repeats,
                         max_measurements=min(cfg.max_measurements, remaining),
