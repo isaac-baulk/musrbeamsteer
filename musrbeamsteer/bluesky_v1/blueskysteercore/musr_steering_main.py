@@ -103,7 +103,7 @@ class SyntheticConfig:
 
 @dataclass
 class LivePlotConfig:
-    """2D GP-predicted metric and forward/backward asymmetry plot settings."""
+    """2D GP-predicted metric, asymmetry plot and optional MP4 output settings."""
     plot_live: bool = True
     axes: tuple[int, int] | None = None
     grid_size: int = 65
@@ -111,10 +111,15 @@ class LivePlotConfig:
     asymmetry_rebin: int = 8
     asymmetry_time_window_ns: tuple[float, float] = (0.0, 32000.0)
     image_path: str | None = None
+    video_path: str | None = None
 
     @property
     def enabled(self) -> bool:
-        return self.plot_live or self.image_path is not None
+        return (
+            self.plot_live
+            or self.image_path is not None
+            or self.video_path is not None
+        )
 
 
 @dataclass

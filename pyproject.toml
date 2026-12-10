@@ -23,6 +23,7 @@ Repository="https://github.com/isaac-baulk/musrbeamsteer.git"
 bluesky-v1 = [
     "bluesky",
     "ibex-bluesky-core",
+    "imageio[ffmpeg]",
     "matplotlib",
     "numpy",
     "ophyd-async",
