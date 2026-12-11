@@ -357,10 +357,17 @@ class SteeringConfigGUI(tk.Tk):
                 state="readonly",
             ),
         )
+        ttk.Label(
+            self.tab_optimiser,
+            text=(
+                "GP option uses one final measurement; if it is worse than "
+                "the best measured metric by > 2 x noise sigma, return to best."
+            ),
+        ).grid(row=8, column=0, columnspan=2, sticky="w")
 
         # Stopping threshold
         thresh_frame = ttk.LabelFrame(self.tab_optimiser, text="Stopping Threshold", padding=8)
-        thresh_frame.grid(row=8, column=0, columnspan=2, sticky="ew", pady=(10, 0))
+        thresh_frame.grid(row=9, column=0, columnspan=2, sticky="ew", pady=(10, 0))
         self._add_row(
             thresh_frame, 0, "Mode:",
             ttk.Combobox(thresh_frame, textvariable=self.accuracy_mode,

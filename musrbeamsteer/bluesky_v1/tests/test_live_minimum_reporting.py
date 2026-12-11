@@ -93,9 +93,54 @@ def test_final_gp_minimum_is_reported_and_can_be_selected_as_destination(
 
     out = capsys.readouterr().out
     assert "Final GP posterior-mean minimum: x=[0.31], predicted_metric=0.0123" in out
-    assert "Moving to GP posterior-mean minimum: x=[0.31]" in out
+    assert "Moving to GP posterior-mean minimum for confirmation: x=[0.31]" in out
+    assert "GP-minimum confirmation:" in out
+    assert "GP minimum confirmed; keeping the motors there." in out
     assert result.model_fit_ok
+    assert result.n_measurements == len(positions) == 5
     assert motor.value == pytest.approx(0.31)
+
+
+def test_worse_gp_confirmation_returns_to_best_measured(monkeypatch, capsys):
+    install_fake_bluesky(monkeypatch)
+    set_simple_gp(monkeypatch)
+    motor = FakeMotor(0.0)
+    positions = []
+
+    def acquire(x):
+        positions.append(np.asarray(x).copy())
+        metric = (
+            1.0
+            if np.isclose(x[0], 0.31)
+            else (float(x[0]) - 0.3) ** 2 + 0.002 * len(positions)
+        )
+        if False:
+            yield
+        return {"metric": metric}
+
+    result = consume(integration.minimize_plan(
+        [motor], [(-1.0, 1.0)], acquire, objective_records,
+        initial_coordinates=[(0.0,), (0.5,)], initial_repeats=2,
+        max_measurements=5, final_position="model", verbose=1,
+    ))
+
+    out = capsys.readouterr().out
+    best = min(result.observations[:-1], key=lambda observation: observation.metric)
+    assert "GP minimum confirmation was worse than expected" in out
+    assert "returning to the best measured point" in out
+    assert result.n_measurements == len(positions) == 5
+    assert motor.value == pytest.approx(best.coordinate[0])
+
+
+def test_model_final_position_requires_confirmation_budget(monkeypatch):
+    install_fake_bluesky(monkeypatch)
+
+    with pytest.raises(ValueError, match="reserve a confirmation measurement"):
+        consume(integration.minimize_plan(
+            [FakeMotor(0.0)], [(-1.0, 1.0)], fake_acquire([]),
+            objective_records, max_measurements=2, final_position="model",
+            verbose=False,
+        ))
 
 
 def test_noise_multiplier_derives_accuracy_from_initial_repeats(monkeypatch, capsys):

@@ -163,7 +163,7 @@ def test_persistent_gp_warnings_use_best_measured(monkeypatch):
     result = consume(integration.minimize_plan(
         [motor], [(-1.0, 1.0)], make_acquisition(seen), simple_metrics,
         initial_coordinates=[(0.1,), (-0.5,)], initial_repeats=2,
-        max_measurements=5, precisions=[3], final_position='model', verbose=False,
+        max_measurements=6, precisions=[3], final_position='model', verbose=False,
     ))
     best = min(result.observations, key=lambda obs: obs.metric)
     assert result.n_measurements == 5

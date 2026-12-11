@@ -917,10 +917,15 @@ def make_plan(config: SteeringConfig | None = None):
                     if dae is not None and cfg.period_per_point
                     else cfg.max_measurements
                 )
-                if remaining < required_initial:
+                stage_budget = min(cfg.max_measurements, remaining)
+                required_total = required_initial + (
+                    1 if cfg.final_position == "model" else 0
+                )
+                if stage_budget < required_total:
                     raise ValueError(
                         f"Not enough acquisition capacity for {selector!r}: "
-                        f"need {required_initial}, have {remaining}"
+                        f"need {required_total} including any GP confirmation, "
+                        f"have {stage_budget}"
                     )
 
                 def acquire_group(coordinate, *, _indices=indices):
