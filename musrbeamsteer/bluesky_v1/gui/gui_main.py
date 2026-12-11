@@ -97,14 +97,18 @@ class SteeringConfigGUI(tk.Tk):
         self.initial_repeats = tk.IntVar(value=defaults.initial_repeats)
         self.verbose = tk.IntVar(value=defaults.verbose)
         self.min_estimate_points = tk.IntVar(value=defaults.minimum_estimate_points)
-        self.final_position = tk.StringVar(value="Best measured point")
+        self.final_position = tk.StringVar(
+            value=next(
+                label for label, position in FINAL_POSITION_LABELS.items()
+                if position == defaults.final_position
+            )
+        )
         self.metric_alpha = tk.DoubleVar(value=metric.alpha)
         self.background_asym = tk.DoubleVar(value=metric.background_asymmetry)
         self.metric_rebin = tk.IntVar(value=metric.rebin)
         self.min_bin_counts = tk.DoubleVar(value=metric.min_bin_counts)
         self.metric_t_min = tk.DoubleVar(value=metric.time_window_ns[0])
         self.metric_t_max = tk.DoubleVar(value=metric.time_window_ns[1])
-        self.final_position = tk.StringVar(value=defaults.final_position)
         self.steering_offsets = tk.StringVar(
             value=repr(defaults.steering_initial_design_offsets)
         )
@@ -576,46 +580,39 @@ class SteeringConfigGUI(tk.Tk):
 
     def _build_advanced_tab(self) -> None:
         self._add_row(
-            self.tab_advanced, 0, "Final Position:",
-            ttk.Combobox(
-                self.tab_advanced, textvariable=self.final_position,
-                values=["best_measured", "model"], state="readonly",
-            ),
-        )
-        self._add_row(
-            self.tab_advanced, 1, "Steering Initial Design Offsets (dict):",
+            self.tab_advanced, 0, "Steering Initial Design Offsets (dict):",
             ttk.Entry(self.tab_advanced, textvariable=self.steering_offsets),
         )
         ttk.Checkbutton(
             self.tab_advanced, text="Warm-start GP", variable=self.warm_start_gp
-        ).grid(row=2, column=0, columnspan=2, sticky="w")
+        ).grid(row=1, column=0, columnspan=2, sticky="w")
         self._add_row(
-            self.tab_advanced, 3, "Warm-start Bounds Factor:",
+            self.tab_advanced, 2, "Warm-start Bounds Factor:",
             ttk.Entry(self.tab_advanced, textvariable=self.warm_start_bounds_factor),
         )
         ttk.Checkbutton(
             self.tab_advanced, text="Use Trust Region", variable=self.trust_region
-        ).grid(row=4, column=0, columnspan=2, sticky="w")
+        ).grid(row=3, column=0, columnspan=2, sticky="w")
         self._add_row(
-            self.tab_advanced, 5, "Trust Region Length Scales:",
+            self.tab_advanced, 4, "Trust Region Length Scales:",
             ttk.Entry(self.tab_advanced, textvariable=self.trust_region_length_scales),
         )
         self._add_row(
-            self.tab_advanced, 6, "Trust Region Minimum Fraction:",
+            self.tab_advanced, 5, "Trust Region Minimum Fraction:",
             ttk.Entry(self.tab_advanced, textvariable=self.trust_region_min_fraction),
         )
         ttk.Checkbutton(
             self.tab_advanced, text="Report Optimum Uncertainty",
             variable=self.report_uncertainty,
-        ).grid(row=7, column=0, columnspan=2, sticky="w")
+        ).grid(row=6, column=0, columnspan=2, sticky="w")
         self._add_row(
-            self.tab_advanced, 8, "Uncertainty Loss Fraction:",
+            self.tab_advanced, 7, "Uncertainty Loss Fraction:",
             ttk.Entry(self.tab_advanced, textvariable=self.uncertainty_loss_fraction),
         )
         ttk.Checkbutton(
             self.tab_advanced, text="Report Conservative Bound",
             variable=self.report_conservative_bound,
-        ).grid(row=9, column=0, columnspan=2, sticky="w")
+        ).grid(row=8, column=0, columnspan=2, sticky="w")
 
     def _browse_plot_path(self) -> None:
         path = filedialog.asksaveasfilename(defaultextension=".png", filetypes=[("PNG Image", "*.png")])
@@ -676,13 +673,13 @@ class SteeringConfigGUI(tk.Tk):
         aperture_raw = self.aperture_half_width.get().strip()
         aperture_half_width = float(aperture_raw) if aperture_raw else None
 
-            plot_path = self.plot_image_path.get().strip() or None
-            video_path = self.plot_video_path.get().strip() or None
-            plot_axes_raw = self.plot_axes.get().strip()
-            plot_axes = tuple(ast.literal_eval(plot_axes_raw)) if plot_axes_raw else None
-            steering_offsets = ast.literal_eval(self.steering_offsets.get())
-            if not isinstance(steering_offsets, dict):
-                raise ValueError("Steering initial design offsets must be a dictionary.")
+        plot_path = self.plot_image_path.get().strip() or None
+        video_path = self.plot_video_path.get().strip() or None
+        plot_axes_raw = self.plot_axes.get().strip()
+        plot_axes = tuple(ast.literal_eval(plot_axes_raw)) if plot_axes_raw else None
+        steering_offsets = ast.literal_eval(self.steering_offsets.get())
+        if not isinstance(steering_offsets, dict):
+            raise ValueError("Steering initial design offsets must be a dictionary.")
 
         metric_cfg = MetricConfig(
             time_window_ns=(self.metric_t_min.get(), self.metric_t_max.get()),
@@ -692,75 +689,89 @@ class SteeringConfigGUI(tk.Tk):
             min_bin_counts=self.min_bin_counts.get(),
         )
 
-            synthetic_cfg = SyntheticConfig(
-                center=list(ast.literal_eval(self.center_str.get())),
-                min_beam_sigma_mm=self.min_beam_sigma.get(),
-                sample_half_width_mm=self.sample_half_width.get(),
-                aperture_half_width_mm=aperture_half_width,
-                steering_mm_per_unit=self.steering_mm_per_unit.get(),
-                quad_defocus_rate=self.quad_defocus_rate.get(),
-                kt_delta_us_inv=self.kt_delta.get(),
-                initial_asymmetry=self.initial_asymmetry.get(),
-                muon_lifetime_us=self.muon_lifetime.get(),
-                counts_per_good_frame=self.counts_per_good_frame.get(),
-                good_frames_per_second=self.good_frames_per_second.get(),
-                bin_width_ns=self.bin_width_ns.get(),
-                max_time_us=self.max_time_us.get(),
-            )
+        synthetic_cfg = SyntheticConfig(
+            center=list(ast.literal_eval(self.center_str.get())),
+            min_beam_sigma_mm=self.min_beam_sigma.get(),
+            sample_half_width_mm=self.sample_half_width.get(),
+            aperture_half_width_mm=aperture_half_width,
+            steering_mm_per_unit=self.steering_mm_per_unit.get(),
+            quad_defocus_rate=self.quad_defocus_rate.get(),
+            kt_delta_us_inv=self.kt_delta.get(),
+            initial_asymmetry=self.initial_asymmetry.get(),
+            muon_lifetime_us=self.muon_lifetime.get(),
+            counts_per_good_frame=self.counts_per_good_frame.get(),
+            good_frames_per_second=self.good_frames_per_second.get(),
+            bin_width_ns=self.bin_width_ns.get(),
+            max_time_us=self.max_time_us.get(),
+        )
 
-            live_plot_cfg = LivePlotConfig(
-                plot_live=self.plot_live.get(),
-                axes=plot_axes,
-                grid_size=self.plot_grid_size.get(),
-                minimum_points=self.plot_min_points.get(),
-                asymmetry_rebin=self.plot_asym_rebin.get(),
-                asymmetry_time_window_ns=(self.plot_t_min.get(), self.plot_t_max.get()),
-                image_path=plot_path,
-                video_path=video_path,
-            )
+        live_plot_cfg = LivePlotConfig(
+            plot_live=self.plot_live.get(),
+            axes=plot_axes,
+            grid_size=self.plot_grid_size.get(),
+            minimum_points=self.plot_min_points.get(),
+            asymmetry_rebin=self.plot_asym_rebin.get(),
+            asymmetry_time_window_ns=(self.plot_t_min.get(), self.plot_t_max.get()),
+            image_path=plot_path,
+            video_path=video_path,
+        )
 
-            # 4. Assemble top-level SteeringConfig
-            cfg = SteeringConfig(
-                use_synthetic_data=self.use_synthetic_data.get(),
-                use_synthetic_motors=self.use_synthetic_motors.get(),
-                max_periods=self.max_periods.get(),
-                period_per_point=self.period_per_point.get(),
-                benchmark_acq=self.benchmark_acq.get(),
-                instrument=self.instrument.get(),
-                pv_df=self._get_pv_df(),
-                accuracy_mode=None if self.accuracy_mode.get() == "none" else self.accuracy_mode.get(),
-                accuracy_baseline=self.accuracy_baseline.get(),
-                optimisation_stages=self._get_optimisation_stages(),
-                move_timeout_seconds=self.move_timeout.get(),
-                initial_edge_margin_fraction=self.initial_edge_margin.get(),
-                steering_initial_design_offsets=steering_offsets,
-                duration=duration,
-                max_measurements=self.max_measurements.get(),
-                initial_repeats=self.initial_repeats.get(),
-                verbose=self.verbose.get(),
-                minimum_estimate_points=self.min_estimate_points.get(),
-                final_position=self.final_position.get(),
-                random_seed=self.random_seed.get(),
-                warm_start_gp=self.warm_start_gp.get(),
-                warm_start_bounds_factor=self.warm_start_bounds_factor.get(),
-                trust_region=self.trust_region.get(),
-                trust_region_length_scales=self.trust_region_length_scales.get(),
-                trust_region_min_fraction=self.trust_region_min_fraction.get(),
-                report_uncertainty=self.report_uncertainty.get(),
-                uncertainty_loss_fraction=self.uncertainty_loss_fraction.get(),
-                report_conservative_bound=self.report_conservative_bound.get(),
-                metric=metric_cfg,
-                synthetic=synthetic_cfg,
-                live_plot=live_plot_cfg,
-            )
+        # 4. Assemble top-level SteeringConfig
+        cfg = SteeringConfig(
+            use_synthetic_data=self.use_synthetic_data.get(),
+            use_synthetic_motors=self.use_synthetic_motors.get(),
+            max_periods=self.max_periods.get(),
+            period_per_point=self.period_per_point.get(),
+            benchmark_acq=self.benchmark_acq.get(),
+            instrument=self.instrument.get(),
+            pv_df=self._get_pv_df(),
+            accuracy_mode=None if self.accuracy_mode.get() == "none" else self.accuracy_mode.get(),
+            accuracy_baseline=self.accuracy_baseline.get(),
+            optimisation_stages=self._get_optimisation_stages(),
+            move_timeout_seconds=self.move_timeout.get(),
+            initial_edge_margin_fraction=self.initial_edge_margin.get(),
+            steering_initial_design_offsets=steering_offsets,
+            duration=duration,
+            max_measurements=self.max_measurements.get(),
+            initial_repeats=self.initial_repeats.get(),
+            verbose=self.verbose.get(),
+            minimum_estimate_points=self.min_estimate_points.get(),
+            final_position=FINAL_POSITION_LABELS[self.final_position.get()],
+            random_seed=self.random_seed.get(),
+            warm_start_gp=self.warm_start_gp.get(),
+            warm_start_bounds_factor=self.warm_start_bounds_factor.get(),
+            trust_region=self.trust_region.get(),
+            trust_region_length_scales=self.trust_region_length_scales.get(),
+            trust_region_min_fraction=self.trust_region_min_fraction.get(),
+            report_uncertainty=self.report_uncertainty.get(),
+            uncertainty_loss_fraction=self.uncertainty_loss_fraction.get(),
+            report_conservative_bound=self.report_conservative_bound.get(),
+            metric=metric_cfg,
+            synthetic=synthetic_cfg,
+            live_plot=live_plot_cfg,
+        )
 
-            # 5. Validate while the GUI is still open so the user can fix mistakes
-            cfg.validate()
+        # 5. Validate while the GUI is still open so the user can fix mistakes
+        cfg.validate()
+        return cfg
 
+    def _on_export_settings(self) -> None:
+        path = filedialog.asksaveasfilename(
+            title="Export Steering Settings",
+            defaultextension=".json",
+            filetypes=[("JSON files", "*.json")],
+        )
+        if not path:
+            return
+        try:
+            cfg = self._build_config_from_ui()
+            write_config_json(cfg, path)
         except Exception as exc:
             messagebox.showerror("Settings Export Failed", str(exc), parent=self)
             return
-        messagebox.showinfo("Settings Exported", f"Saved settings to:\n{path}", parent=self)
+        messagebox.showinfo(
+            "Settings Exported", f"Saved settings to:\n{path}", parent=self
+        )
 
     def _on_submit(self) -> None:
         try:
