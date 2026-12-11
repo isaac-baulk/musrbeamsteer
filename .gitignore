@@ -7,4 +7,3 @@
 *.egg-info
 .DS_Stores
 *.prof
-*.log

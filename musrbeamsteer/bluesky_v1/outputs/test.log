@@ -1,0 +1,154 @@
+Moving motors to configured initial positions...
+==============================Stage 1/4==============================
+NOW OPTIMISING steering with noise multiplier 1
+Moving motors ['musr_steering_1', 'musr_steering_2']
+  1: x=[0.000, 0.000], estimated minimum pending (collecting initial design)
+  2: x=[-0.400, 0.000], estimated minimum pending (collecting initial design)
+  3: x=[0.400, 0.000], estimated minimum pending (collecting initial design)
+  4: x=[0.000, -0.400], estimated minimum pending (collecting initial design)
+  5: x=[0.000, 0.400], estimated minimum pending (collecting initial design)
+  6: x=[-0.400, -0.400], estimated minimum pending (collecting initial design)
+  7: x=[-0.400, 0.400], estimated minimum pending (collecting initial design)
+  8: x=[0.400, -0.400], estimated minimum pending (collecting initial design)
+  9: x=[0.400, 0.400], estimated minimum pending (collecting initial design)
+ 10: x=[0.000, -0.400], estimated minimum pending (collecting initial design)
+     best measured minimum: x=[0.000, -0.400], metric=-0.21841562
+     GP estimated minimum: x=[0.023, -0.479], predicted_metric=-0.19098004 (posterior mean, 1024 Sobol points + measurements)
+Required search accuracy reached (KG=0.00795217 < accuracy=0.218416).
+Final best measured point: x=[0.000, -0.400], metric=-0.21841562
+Final GP posterior-mean minimum: x=[0.021, -0.523], predicted_metric=-0.19168673
+Moving to best measured point: x=[0.000, -0.400]
+Stage 0 (steering):
+PV                     model optimum   1-sigma              1%-loss window  motor left at
+musr_steering_1                0.018     0.009             [-0.006, 0.041]          0.000
+musr_steering_2               -0.532     0.070            [-0.610, -0.454]         -0.400
+correlation: musr_steering_1-musr_steering_2 -0.18
+setpoint resolution: musr_steering_1 0.001, musr_steering_2 0.001
+1-sigma: spread of the optimum under re-measurement noise (tests on a toy problem found it ~1.3-2x too small; treat as a lower estimate). Upper-bound interval: GP-posterior, conservative. Excludes kernel mis-specification, motor repeatability and drift.
+==============================Stage 2/4==============================
+NOW OPTIMISING focusing with noise multiplier 0.25
+Moving motors ['musr_focusing_1', 'musr_focusing_2']
+  1: x=[43.500, 61.500], estimated minimum pending (collecting initial design)
+  2: x=[40.235, 61.500], estimated minimum pending (collecting initial design)
+  3: x=[46.765, 61.500], estimated minimum pending (collecting initial design)
+  4: x=[43.500, 56.890], estimated minimum pending (collecting initial design)
+  5: x=[43.500, 66.110], estimated minimum pending (collecting initial design)
+  6: x=[43.500, 61.500], estimated minimum pending (collecting initial design)
+     best measured minimum: x=[43.500, 61.500], metric=-2.7216705
+     estimated minimum: best measured (GP fit warning; model prediction not trusted)
+GP fit warning -> random exploration: ConvergenceWarning: The optimal value found for dimension 0 of parameter k1__k1__constant_value is close to the specified lower bound 1e-06. Decreasing the bound and calling fit again may find a better value.
+GP fit warning -> random exploration: ConvergenceWarning: The optimal value found for dimension 0 of parameter k1__k2__length_scale is close to the specified lower bound 0.05. Decreasing the bound and calling fit again may find a better value.
+     next=[44.402, 57.852], strategy=random, KG=nan, noise_sigma=1.75227
+     best measured minimum: x=[44.402, 57.852], metric=-2.7643849
+     estimated minimum: best measured (GP fit warning; model prediction not trusted)
+GP fit warning -> random exploration: ConvergenceWarning: The optimal value found for dimension 0 of parameter k1__k1__constant_value is close to the specified lower bound 1e-06. Decreasing the bound and calling fit again may find a better value.
+GP fit warning -> random exploration: ConvergenceWarning: The optimal value found for dimension 0 of parameter k1__k2__length_scale is close to the specified upper bound 20.0. Increasing the bound and calling fit again may find a better value.
+GP fit warning -> random exploration: ConvergenceWarning: The optimal value found for dimension 1 of parameter k1__k2__length_scale is close to the specified lower bound 0.05. Decreasing the bound and calling fit again may find a better value.
+     next=[47.362, 58.464], strategy=random, KG=nan, noise_sigma=0.839149
+     best measured minimum: x=[47.362, 58.464], metric=-2.5649661
+     GP estimated minimum: x=[47.312, 58.401], predicted_metric=-2.528065 (posterior mean, 1024 Sobol points + measurements)
+Required search accuracy reached (KG=0.132954 < accuracy=0.641242).
+Final best measured point: x=[47.362, 58.464], metric=-2.5649661
+Final GP posterior-mean minimum: x=[47.344, 58.392], predicted_metric=-2.5284106
+Moving to best measured point: x=[47.362, 58.464]
+Stage 1 (focusing):
+PV                     model optimum   1-sigma              1%-loss window  motor left at
+musr_focusing_1               46.771     0.573            [36.960, 50.020]         47.362
+musr_focusing_2               58.387     0.119            [58.274, 58.494]         58.464
+correlation: musr_focusing_1-musr_focusing_2 +0.76
+setpoint resolution: musr_focusing_1 0.001, musr_focusing_2 0.001
+1-sigma: spread of the optimum under re-measurement noise (tests on a toy problem found it ~1.3-2x too small; treat as a lower estimate). Upper-bound interval: GP-posterior, conservative. Excludes kernel mis-specification, motor repeatability and drift.
+==============================Stage 3/4==============================
+NOW OPTIMISING collimation with noise multiplier 0.25
+Moving motors ['musr_slits']
+Live plots aren't possible for 1D optimisations; continuing without a live plot for this stage.
+  1: x=[6.000], estimated minimum pending (collecting initial design)
+  2: x=[5.364], estimated minimum pending (collecting initial design)
+  3: x=[6.251], estimated minimum pending (collecting initial design)
+  4: x=[6.251], estimated minimum pending (collecting initial design)
+     best measured minimum: x=[6.251], metric=-1.2163975
+     GP estimated minimum: x=[6.330], predicted_metric=-1.2037521 (posterior mean, 1024 Sobol points + measurements)
+Required search accuracy reached (KG=0.0317737 < accuracy=0.304099).
+Final best measured point: x=[6.251], metric=-1.2163975
+Final GP posterior-mean minimum: x=[6.331], predicted_metric=-1.2037522
+Moving to best measured point: x=[6.251]
+Stage 2 (collimation):
+PV                     model optimum   1-sigma              1%-loss window  motor left at
+musr_slits                     6.330     0.100              [6.129, 6.640]          6.251
+setpoint resolution: musr_slits 0.001
+1-sigma: spread of the optimum under re-measurement noise (tests on a toy problem found it ~1.3-2x too small; treat as a lower estimate). Upper-bound interval: GP-posterior, conservative. Excludes kernel mis-specification, motor repeatability and drift.
+==============================Stage 4/4==============================
+NOW OPTIMISING steering with noise multiplier 0.25
+Moving motors ['musr_steering_1', 'musr_steering_2']
+  1: x=[0.000, -0.400], estimated minimum pending (collecting initial design)
+  2: x=[-0.400, -0.400], estimated minimum pending (collecting initial design)
+  3: x=[0.400, -0.400], estimated minimum pending (collecting initial design)
+  4: x=[0.000, -0.800], estimated minimum pending (collecting initial design)
+  5: x=[0.000, 0.000], estimated minimum pending (collecting initial design)
+  6: x=[-0.400, -0.800], estimated minimum pending (collecting initial design)
+  7: x=[-0.400, 0.000], estimated minimum pending (collecting initial design)
+  8: x=[0.400, -0.800], estimated minimum pending (collecting initial design)
+  9: x=[0.400, 0.000], estimated minimum pending (collecting initial design)
+ 10: x=[0.400, -0.400], estimated minimum pending (collecting initial design)
+     best measured minimum: x=[0.400, -0.400], metric=-1.1959755
+     estimated minimum: best measured (GP fit warning; model prediction not trusted)
+GP fit warning -> random exploration: ConvergenceWarning: The optimal value found for dimension 0 of parameter k1__k2__length_scale is close to the specified upper bound 20.0. Increasing the bound and calling fit again may find a better value.
+GP fit warning -> random exploration: ConvergenceWarning: The optimal value found for dimension 1 of parameter k1__k2__length_scale is close to the specified lower bound 0.05. Decreasing the bound and calling fit again may find a better value.
+     next=[0.006, 0.277], strategy=random, KG=nan, noise_sigma=0.0491187
+     best measured minimum: x=[0.400, -0.400], metric=-1.1959755
+     estimated minimum: best measured (GP fit warning; model prediction not trusted)
+GP fit warning -> random exploration: ConvergenceWarning: The optimal value found for dimension 0 of parameter k1__k2__length_scale is close to the specified upper bound 20.0. Increasing the bound and calling fit again may find a better value.
+GP fit warning -> random exploration: ConvergenceWarning: The optimal value found for dimension 1 of parameter k1__k2__length_scale is close to the specified lower bound 0.05. Decreasing the bound and calling fit again may find a better value.
+     next=[-0.385, 0.298], strategy=random, KG=nan, noise_sigma=0.0491187
+     best measured minimum: x=[0.400, -0.400], metric=-1.1959755
+     GP estimated minimum: x=[0.432, -0.390], predicted_metric=-1.1343317 (posterior mean, 1024 Sobol points + measurements)
+Required search accuracy reached (KG=0.0748753 < accuracy=0.298994).
+Final best measured point: x=[0.400, -0.400], metric=-1.1959755
+Final GP posterior-mean minimum: x=[0.484, -0.391], predicted_metric=-1.1360061
+Moving to best measured point: x=[0.400, -0.400]
+Stage 3 (steering):
+PV                     model optimum   1-sigma              1%-loss window  motor left at
+musr_steering_1                0.500     0.335              [0.159, 0.500]          0.400
+musr_steering_2               -0.386     0.002            [-0.408, -0.357]         -0.400
+correlation: musr_steering_1-musr_steering_2 -0.17
+setpoint resolution: musr_steering_1 0.001, musr_steering_2 0.001
+WARNING: 97% of resampled optima lie on the search-bound edge: the bounds limit this result.
+1-sigma: spread of the optimum under re-measurement noise (tests on a toy problem found it ~1.3-2x too small; treat as a lower estimate). Upper-bound interval: GP-posterior, conservative. Excludes kernel mis-specification, motor repeatability and drift.
+Final PV settings:
+  musr_steering_1 (IN:MUSR:KEPCO_04:CURRENT:SP): 0.400
+  musr_steering_2 (IN:MUSR:KEPCO_05:CURRENT:SP): -0.400
+  musr_focusing_1 (IN:MUONFE:GENESYS_03:1:CURR:SP): 47.362
+  musr_focusing_2 (IN:MUONFE:GENESYS_03:2:CURR:SP): 58.464
+  musr_slits (IN:MUSR:MUONJAWS_01:POSN:SP): 6.251
+Total measurements: 38
+Position uncertainties by stage:
+Stage 0 (steering):
+PV                     model optimum   1-sigma              1%-loss window  motor left at
+musr_steering_1                0.018     0.009             [-0.006, 0.041]          0.000
+musr_steering_2               -0.532     0.070            [-0.610, -0.454]         -0.400
+correlation: musr_steering_1-musr_steering_2 -0.18
+setpoint resolution: musr_steering_1 0.001, musr_steering_2 0.001
+1-sigma: spread of the optimum under re-measurement noise (tests on a toy problem found it ~1.3-2x too small; treat as a lower estimate). Upper-bound interval: GP-posterior, conservative. Excludes kernel mis-specification, motor repeatability and drift.
+
+Stage 1 (focusing):
+PV                     model optimum   1-sigma              1%-loss window  motor left at
+musr_focusing_1               46.771     0.573            [36.960, 50.020]         47.362
+musr_focusing_2               58.387     0.119            [58.274, 58.494]         58.464
+correlation: musr_focusing_1-musr_focusing_2 +0.76
+setpoint resolution: musr_focusing_1 0.001, musr_focusing_2 0.001
+1-sigma: spread of the optimum under re-measurement noise (tests on a toy problem found it ~1.3-2x too small; treat as a lower estimate). Upper-bound interval: GP-posterior, conservative. Excludes kernel mis-specification, motor repeatability and drift.
+
+Stage 2 (collimation):
+PV                     model optimum   1-sigma              1%-loss window  motor left at
+musr_slits                     6.330     0.100              [6.129, 6.640]          6.251
+setpoint resolution: musr_slits 0.001
+1-sigma: spread of the optimum under re-measurement noise (tests on a toy problem found it ~1.3-2x too small; treat as a lower estimate). Upper-bound interval: GP-posterior, conservative. Excludes kernel mis-specification, motor repeatability and drift.
+
+Stage 3 (steering):
+PV                     model optimum   1-sigma              1%-loss window  motor left at
+musr_steering_1                0.500     0.335              [0.159, 0.500]          0.400
+musr_steering_2               -0.386     0.002            [-0.408, -0.357]         -0.400
+correlation: musr_steering_1-musr_steering_2 -0.17
+setpoint resolution: musr_steering_1 0.001, musr_steering_2 0.001
+WARNING: 97% of resampled optima lie on the search-bound edge: the bounds limit this result.
+1-sigma: spread of the optimum under re-measurement noise (tests on a toy problem found it ~1.3-2x too small; treat as a lower estimate). Upper-bound interval: GP-posterior, conservative. Excludes kernel mis-specification, motor repeatability and drift.

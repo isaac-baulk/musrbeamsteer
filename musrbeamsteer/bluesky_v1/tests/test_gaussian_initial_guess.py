@@ -107,6 +107,59 @@ def test_steering_grid_initial_design_has_nine_points():
     assert {tuple(point) for point in points} == expected
 
 
+def test_sobol_initial_design_has_five_points_per_dimension():
+    kwargs = dict(
+        motor_names=["focus_x", "focus_y"],
+        bounds=BOUNDS,
+        initial_center=[0.1, -0.3],
+        precisions=[3, 3],
+        edge_margin_fraction=0.1,
+        steering_offsets=STEERING_OFFSETS,
+        random_state=2026,
+        initial_shape="sobol",
+    )
+    points = example._initial_coordinates_for_stage(**kwargs)
+    repeat = example._initial_coordinates_for_stage(**kwargs)
+
+    assert len(points) == 10
+    assert np.asarray(points).shape == (10, 2)
+    assert np.array_equal(points, repeat)
+    assert len({tuple(point) for point in points}) == 10
+    assert all(-0.4 <= point[0] <= 0.4 for point in points)
+    assert all(-1.2 <= point[1] <= 1.2 for point in points)
+    assert all(np.allclose(point * 1000, np.round(point * 1000)) for point in points)
+
+
+def test_even_initial_design_has_five_spaced_points_in_one_dimension():
+    points = example._initial_coordinates_for_stage(
+        ["focus_x"],
+        [(-0.5, 0.5)],
+        [0.1],
+        [3],
+        edge_margin_fraction=0.1,
+        steering_offsets=STEERING_OFFSETS,
+        random_state=2026,
+        initial_shape="even",
+    )
+
+    assert len(points) == 5
+    assert np.allclose(np.asarray(points).ravel(), [-0.4, -0.2, 0.0, 0.2, 0.4])
+
+
+def test_even_initial_design_requires_one_motor():
+    with pytest.raises(ValueError, match="exactly one motor"):
+        example._initial_coordinates_for_stage(
+            ["focus_x", "focus_y"],
+            BOUNDS,
+            [0.0, -0.3],
+            [3, 3],
+            edge_margin_fraction=0.1,
+            steering_offsets=STEERING_OFFSETS,
+            random_state=2026,
+            initial_shape="even",
+        )
+
+
 def test_default_first_steering_stage_uses_grid():
     config = example.SteeringConfig()
     config.validate()
@@ -152,6 +205,14 @@ def test_grid_shape_requires_two_steering_motors():
         optimisation_stages=(("focusing", 1.0, "grid"),)
     )
     with pytest.raises(ValueError, match="exactly two steering motors"):
+        config.validate()
+
+
+def test_even_shape_requires_single_motor_selector():
+    config = example.SteeringConfig(
+        optimisation_stages=(("steering", 1.0, "even"),)
+    )
+    with pytest.raises(ValueError, match="exactly one motor"):
         config.validate()
 
 

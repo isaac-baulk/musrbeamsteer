@@ -11,6 +11,7 @@ from functools import partial
 from typing import ClassVar, Literal
 import numpy as np
 import pandas as pd
+from scipy.stats import qmc
 
 from .acquisition import make_live_ibex_dae_acquire, make_synthetic_acquire
 from .benchmarking import BenchmarkRecorder
@@ -18,6 +19,7 @@ from .bluesky_integration import minimize_plan
 from .gp_kg_minimizer import (
     GPFitWarning,
     GPPrior,
+    _format_value,
     format_optimum_uncertainty,
     gaussian_initial_coordinates,
     optimum_uncertainty,
@@ -39,12 +41,14 @@ from .synthetic import (
     SyntheticSteering,
 )
 
-InitialCoordinateShape = Literal["grid", "cross", "gaussian"]
+InitialCoordinateShape = Literal["grid", "cross", "gaussian", "sobol", "even"]
 FinalPosition = Literal["best_measured", "model"]
 INITIAL_COORDINATE_SHAPES: tuple[InitialCoordinateShape, ...] = (
     "grid",
     "cross",
     "gaussian",
+    "sobol",
+    "even",
 )
 OptimisationStage = (
     tuple[str | int, float]
@@ -95,8 +99,8 @@ class SyntheticConfig:
     kt_delta_us_inv: float = 0.75
     initial_asymmetry: float = 0.23
     muon_lifetime_us: float = 2.1969811
-    counts_per_good_frame: float = 1000.0
-    good_frames_per_second: float = 50.0
+    counts_per_good_frame: float = 500.0
+    good_frames_per_second: float = 40.0
     bin_width_ns: float = 16.0
     max_time_us: float = 32.0
 
@@ -166,10 +170,10 @@ class SteeringConfig:
     """
 
     optimisation_stages: tuple[OptimisationStage, ...] = (
-        ("steering", 1.0, "grid"),      # coarse first pass
-        ("focusing", 0.25, "cross"),
-        ("collimation", 0.25, "gaussian"),
-        ("steering", 0.25, "grid"),     # final fine steering
+        ("steering", 0.01, "sobol"),      # coarse first pass
+        ("focusing", 0.01, "sobol"),
+        ("collimation", 0.01, "even"),
+        ("steering", 0.005, "sobol"),     # final fine steering
     )
 
     # Stopping tolerance as a fraction of the signal found (metric units), e.g.
@@ -345,6 +349,11 @@ class SteeringConfig:
                 raise ValueError(
                     "The cross initial design requires a selector matching "
                     "exactly two motors"
+                )
+            if initial_shape == "even" and len(indices) != 1:
+                raise ValueError(
+                    "The even initial design requires a selector matching "
+                    "exactly one motor"
                 )
 
 
@@ -662,6 +671,113 @@ def _steering_grid_initial_coordinates(
     return points
 
 
+def _sobol_initial_coordinates(
+    bounds: Sequence[Sequence[float]],
+    precisions: Sequence[int],
+    edge_margin_fraction: float,
+    random_state: int,
+) -> list[np.ndarray]:
+    """Generate five scrambled Sobol points per dimension inside the margin."""
+    bounds_array = np.asarray(bounds, dtype=float)
+    if (
+        bounds_array.ndim != 2
+        or bounds_array.shape[0] == 0
+        or bounds_array.shape[1] != 2
+    ):
+        raise ValueError("Sobol bounds must contain one lower/upper pair per dimension")
+    digits_array = np.asarray(precisions, dtype=float)
+    if (
+        digits_array.shape != (bounds_array.shape[0],)
+        or not np.all(np.isfinite(digits_array))
+        or np.any(digits_array < 0)
+        or np.any(digits_array != digits_array.astype(int))
+    ):
+        raise ValueError(
+            "Sobol precisions must be non-negative integers per dimension"
+        )
+    if (
+        not np.all(np.isfinite(bounds_array))
+        or np.any(bounds_array[:, 0] >= bounds_array[:, 1])
+        or not np.isfinite(edge_margin_fraction)
+        or not 0 <= edge_margin_fraction < 0.5
+    ):
+        raise ValueError("Invalid Sobol bounds or initial-design edge margin")
+
+    dimension = bounds_array.shape[0]
+    point_count = 5 * dimension
+    power = (point_count - 1).bit_length()
+    unit_points = qmc.Sobol(
+        d=dimension, scramble=True, seed=random_state
+    ).random_base2(power)[:point_count]
+    span = bounds_array[:, 1] - bounds_array[:, 0]
+    lower = bounds_array[:, 0] + edge_margin_fraction * span
+    upper = bounds_array[:, 1] - edge_margin_fraction * span
+    points = lower + unit_points * (upper - lower)
+    digits = digits_array.astype(int)
+    points = np.asarray(
+        [
+            [
+                np.round(value, int(digits[axis]))
+                for axis, value in enumerate(point)
+            ]
+            for point in points
+        ],
+        dtype=float,
+    )
+    if np.any(points < lower - 1e-12) or np.any(points > upper + 1e-12):
+        raise ValueError(
+            "Rounded Sobol points fall outside the initial-design margin"
+        )
+    if len({tuple(point) for point in points}) != point_count:
+        raise ValueError(
+            "Sobol points are not distinct at the configured precision"
+        )
+    return [point for point in points]
+
+
+def _even_initial_coordinates(
+    bounds: Sequence[Sequence[float]],
+    precisions: Sequence[int],
+    edge_margin_fraction: float,
+) -> list[np.ndarray]:
+    """Generate five evenly spaced, precision-quantised points in one dimension."""
+    bounds_array = np.asarray(bounds, dtype=float)
+    digits = np.asarray(precisions)
+    if (
+        bounds_array.shape != (1, 2)
+        or digits.shape != (1,)
+        or not np.all(np.isfinite(bounds_array))
+        or bounds_array[0, 0] >= bounds_array[0, 1]
+        or not np.isfinite(edge_margin_fraction)
+        or not 0 <= edge_margin_fraction < 0.5
+        or not np.isfinite(digits[0])
+        or digits[0] < 0
+        or digits[0] != int(digits[0])
+    ):
+        raise ValueError("Invalid even-design bounds, precision, or edge margin")
+
+    span = bounds_array[0, 1] - bounds_array[0, 0]
+    lower = bounds_array[0, 0] + edge_margin_fraction * span
+    upper = bounds_array[0, 1] - edge_margin_fraction * span
+    values = np.linspace(lower, upper, 5)
+    points = [
+        np.asarray([np.round(value, int(digits[0]))], dtype=float)
+        for value in values
+    ]
+    if any(
+        point[0] < lower - 1e-12 or point[0] > upper + 1e-12
+        for point in points
+    ):
+        raise ValueError(
+            "Rounded even points fall outside the initial-design margin"
+        )
+    if len({tuple(point) for point in points}) != 5:
+        raise ValueError(
+            "Five even points are not distinct at the configured precision"
+        )
+    return points
+
+
 def _initial_coordinates_for_stage(
     motor_names: Sequence[str],
     bounds: Sequence[Sequence[float]],
@@ -673,6 +789,7 @@ def _initial_coordinates_for_stage(
     random_state: int,
     initial_shape: InitialCoordinateShape,
 ) -> list[np.ndarray]:
+    """Build an initial design with the selected shape and motor precisions."""
     if initial_shape == "gaussian":
         return gaussian_initial_coordinates(
             bounds,
@@ -682,6 +799,18 @@ def _initial_coordinates_for_stage(
             precisions=precisions,
             random_state=random_state,
             include_initial_guess=True,
+        )
+    if initial_shape == "sobol":
+        return _sobol_initial_coordinates(
+            bounds, precisions, edge_margin_fraction, random_state
+        )
+    if initial_shape == "even":
+        if len(motor_names) != 1:
+            raise ValueError(
+                "The even initial design requires exactly one motor"
+            )
+        return _even_initial_coordinates(
+            bounds, precisions, edge_margin_fraction
         )
     if initial_shape not in ("grid", "cross"):
         raise ValueError(f"Unsupported initial coordinate shape {initial_shape!r}")
@@ -911,8 +1040,10 @@ def make_plan(config: SteeringConfig | None = None):
                             print(
                                 "Trust-region window from earlier fit: "
                                 + ", ".join(
-                                    f"{rows[index].name} [{w[0]:.4g}, {w[1]:.4g}]"
-                                    for index, w in zip(indices, window)
+                                    f"{rows[index].name} "
+                                    f"[{_format_value(w[0], int(precisions[axis]))}, "
+                                    f"{_format_value(w[1], int(precisions[axis]))}]"
+                                    for axis, (index, w) in enumerate(zip(indices, window))
                                 )
                             )
                 initial_points = _initial_coordinates_for_stage(
@@ -1031,6 +1162,7 @@ def make_plan(config: SteeringConfig | None = None):
                             ),
                             final_position=full_position[indices],
                             resolution=[10.0 ** -int(p) for p in precisions],
+                            precisions=precisions,
                         )
                         uncertainty_reports.append(
                             f"Stage {stage_number} ({selector}):\n{report}"
@@ -1046,7 +1178,10 @@ def make_plan(config: SteeringConfig | None = None):
                 yield from bps.unstage(dae)
         print("Final PV settings:")
         for row, value in zip(rows, full_position):
-            print(f"  {row.name} ({row.setpoint_pv or 'synthetic'}): {value:.6g}")
+            print(
+                f"  {row.name} ({row.setpoint_pv or 'synthetic'}): "
+                f"{_format_value(value, int(row.precision))}"
+            )
         print("Total measurements:", total_measurements)
         if uncertainty_reports:
             print("Position uncertainties by stage:")

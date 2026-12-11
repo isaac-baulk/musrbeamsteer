@@ -27,7 +27,8 @@ from .gp_kg_minimizer import (
     _recompute_all_metrics, estimate_noise_variance,
     next_coordinate_with_warning_recovery, _model_minimum_or_best_measurement,
     random_exploration_after_gp_warning, RandomExplorationExhausted,
-    _print_minimum_estimate, _print_best_measured, _validate_verbose,
+    _format_coordinate, _print_minimum_estimate, _print_best_measured,
+    _validate_verbose,
 )
 
 
@@ -235,9 +236,10 @@ def minimize_plan(
                         random_state=random_state + len(observations),
                         n_points=minimum_estimate_points,
                         gp_prior=gp_prior,
+                        precisions=digits,
                     )
                 else:
-                    _print_best_measured(observations)
+                    _print_best_measured(observations, digits)
 
     try:
         n_initial_design = min(len(starts), search_measurement_limit - 1)
@@ -250,7 +252,7 @@ def minimize_plan(
             yield from acquire_one(x)
             if verbose and len(observations) < n_initial:
                 print(
-                    f"{len(observations):3d}: x={np.array2string(x, precision=6)}, "
+                    f"{len(observations):3d}: x={_format_coordinate(x, digits)}, "
                     "estimated minimum pending (collecting initial design)"
                 )
 
@@ -262,7 +264,7 @@ def minimize_plan(
                 print(
                     f"{len(observations):3d}: "
                     "x="
-                    f"{np.array2string(best_initial.coordinate, precision=6)}, "
+                    f"{_format_coordinate(best_initial.coordinate, digits)}, "
                     "estimated minimum pending (collecting initial design)"
                 )
 
@@ -336,7 +338,7 @@ def minimize_plan(
             if verbose >= 2:
                 print(
                     "     next="
-                    f"{np.array2string(coordinate, precision=6)}, "
+                    f"{_format_coordinate(coordinate, digits)}, "
                     f"strategy={'random' if proposal.random_exploration else 'KG'}, "
                     f"KG={kg:.6g}, noise_sigma={proposal.noise_std:.6g}"
                 )
@@ -373,13 +375,13 @@ def minimize_plan(
         if verbose:
             print(
                 "Final best measured point: "
-                f"x={np.array2string(best.coordinate, precision=5)}, "
+                f"x={_format_coordinate(best.coordinate, digits, default_precision=5)}, "
                 f"metric={best.metric:.8g}"
             )
             if model_fit_ok:
                 print(
                     "Final GP posterior-mean minimum: "
-                    f"x={np.array2string(model_position, precision=5)}, "
+                    f"x={_format_coordinate(model_position, digits, default_precision=5)}, "
                     f"predicted_metric={model_value:.8g}"
                 )
             else:
@@ -391,7 +393,7 @@ def minimize_plan(
             if verbose:
                 print(
                     "Moving to GP posterior-mean minimum for confirmation: "
-                    f"x={np.array2string(model_position, precision=5)}"
+                    f"x={_format_coordinate(model_position, digits, default_precision=5)}"
                 )
             yield from acquire_one(model_position)
             recalculate(report_progress=False)
@@ -431,7 +433,7 @@ def minimize_plan(
             if verbose:
                 print(
                     "Moving to best measured point: "
-                    f"x={np.array2string(best.coordinate, precision=5)}"
+                    f"x={_format_coordinate(best.coordinate, digits, default_precision=5)}"
                 )
             yield from move_to(best.coordinate)
         return result

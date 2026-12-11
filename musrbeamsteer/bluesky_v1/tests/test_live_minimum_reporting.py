@@ -78,6 +78,65 @@ def test_bluesky_reports_best_and_model_after_every_sequential_measurement(monke
     assert motor.value == pytest.approx(float(positions[-1][0]))
 
 
+def test_bluesky_position_reports_use_each_motor_precision(monkeypatch, capsys):
+    install_fake_bluesky(monkeypatch)
+
+    def model_estimate(*args, **kwargs):
+        return np.array([0.314159, 0.271828]), 0.0123, True, ()
+
+    monkeypatch.setattr(gp, "_model_minimum_or_best_measurement", model_estimate)
+    monkeypatch.setattr(integration, "_model_minimum_or_best_measurement", model_estimate)
+    monkeypatch.setattr(
+        gp, "gp_kg_next_coordinate",
+        lambda *args, **kwargs: (np.array([0.336789, 0.29999]), 1.0, 0.03),
+    )
+    positions = []
+    result = consume(integration.minimize_plan(
+        [FakeMotor(0.0), FakeMotor(0.0)],
+        [(0.0, 1.0), (0.0, 1.0)],
+        fake_acquire(positions),
+        objective_records,
+        initial_coordinates=[(0.123456, 0.98765), (0.4, 0.3)],
+        initial_repeats=2,
+        max_measurements=4,
+        precisions=[2, 1],
+        final_position="last",
+        minimum_estimate_points=64,
+        verbose=2,
+    ))
+
+    out = capsys.readouterr().out
+    assert "x=[0.12, 1.0]" in out
+    assert "best measured minimum: x=[0.40, 0.3]" in out
+    assert "GP estimated minimum: x=[0.31, 0.3]" in out
+    assert "next=[0.34, 0.3]" in out
+    assert "Final GP posterior-mean minimum: x=[0.31, 0.3]" in out
+    assert result.n_measurements == len(positions) == 4
+
+
+def test_uncertainty_report_rounds_positions_to_pv_precision():
+    result = gp.OptimumUncertainty(
+        coordinate=np.array([0.314159]),
+        std=np.array([0.00456]),
+        covariance=np.array([[0.0000208]]),
+        ci68=np.array([[0.31, 0.32]]),
+        ci95=np.array([[0.30, 0.33]]),
+        loss_window=np.array([[0.3131, 0.3159]]),
+        loss_fraction=0.01,
+        edge_fraction=0.0,
+        n_samples=100,
+    )
+
+    report = gp.format_optimum_uncertainty(
+        ["motor"], result, final_position=[0.123456], precisions=[2]
+    )
+
+    assert "0.31" in report
+    assert "0.00" in report
+    assert "[0.31, 0.32]" in report
+    assert "0.12" in report
+
+
 def test_final_gp_minimum_is_reported_and_can_be_selected_as_destination(
     monkeypatch, capsys
 ):

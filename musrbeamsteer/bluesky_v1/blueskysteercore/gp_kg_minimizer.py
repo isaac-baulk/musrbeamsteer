@@ -60,7 +60,7 @@ from sklearn.gaussian_process.kernels import ConstantKernel, Matern, WhiteKernel
 
 
 # ARD length-scale bounds in unit-cube coordinates (used by every GP fit).
-LENGTH_SCALE_BOUNDS = (0.05, 20.0)
+LENGTH_SCALE_BOUNDS = (0.1, 20.0)
 CONSTANT_VALUE_BOUNDS = (1e-6, 1e3)
 
 
@@ -319,6 +319,40 @@ def _round_coordinate(
     if bounds is not None:
         rounded = np.clip(rounded, bounds[:, 0], bounds[:, 1])
     return rounded
+
+
+def _format_value(value: float, precision: int) -> str:
+    """Format one coordinate using its configured decimal precision."""
+    if precision < 0:
+        return f"{float(value):.6g}"
+    formatted = f"{float(value):.{int(precision)}f}"
+    if float(formatted) == 0.0:
+        return f"{0.0:.{int(precision)}f}"
+    return formatted
+
+
+def _format_coordinate(
+    coordinate: Sequence[float],
+    precisions: Sequence[int] | None = None,
+    *,
+    default_precision: int = 6,
+) -> str:
+    """Format each coordinate using its associated axis precision."""
+    values = np.asarray(coordinate, dtype=float)
+    if precisions is None:
+        digits = np.full(len(values), -1, dtype=int)
+    else:
+        supplied = np.asarray(precisions)
+        if supplied.shape == (len(values),) and np.all(supplied == -1):
+            digits = supplied.astype(int)
+        else:
+            digits = _validate_precisions(precisions, len(values))
+    if np.all(digits < 0):
+        return np.array2string(values, precision=default_precision)
+    return "[" + ", ".join(
+        _format_value(value, int(precision))
+        for value, precision in zip(values, digits)
+    ) + "]"
 
 
 def _apply_minimum_step_sizes(
@@ -1148,6 +1182,7 @@ def format_optimum_uncertainty(
     conservative: Optional[OptimumUncertainty] = None,
     final_position: Optional[Sequence[float]] = None,
     resolution: Optional[Sequence[float]] = None,
+    precisions: Optional[Sequence[int]] = None,
 ) -> str:
     """Human-readable table of the final position and its uncertainty.
 
@@ -1160,16 +1195,59 @@ def format_optimum_uncertainty(
     header += f"{f'{100 * result.loss_fraction:g}%-loss window':>28}"
     if final_position is not None:
         header += f"{'motor left at':>15}"
+    digits = _validate_precisions(precisions, len(names))
     lines = [header]
     for i, name in enumerate(names):
-        row = f"{name:<22}{result.coordinate[i]:>14.5g}{result.std[i]:>10.3g}"
+        precision = int(digits[i])
+        position = (
+            f"{result.coordinate[i]:.5g}"
+            if precision < 0
+            else _format_value(result.coordinate[i], precision)
+        )
+        uncertainty = (
+            f"{result.std[i]:.3g}"
+            if precision < 0
+            else _format_value(result.std[i], precision)
+        )
+        row = (
+            f"{name:<22}"
+            f"{position:>14}"
+            f"{uncertainty:>10}"
+        )
         if conservative is not None:
             ci = conservative.ci95[i]
-            row += f"{f'[{ci[0]:.5g}, {ci[1]:.5g}]':>30}"
+            lower = (
+                f"{ci[0]:.5g}" if precision < 0
+                else _format_value(ci[0], precision)
+            )
+            upper = (
+                f"{ci[1]:.5g}" if precision < 0
+                else _format_value(ci[1], precision)
+            )
+            interval = (
+                f"[{lower}, {upper}]"
+            )
+            row += f"{interval:>30}"
         lw = result.loss_window[i]
-        row += f"{f'[{lw[0]:.5g}, {lw[1]:.5g}]':>28}"
+        lower = (
+            f"{lw[0]:.5g}" if precision < 0
+            else _format_value(lw[0], precision)
+        )
+        upper = (
+            f"{lw[1]:.5g}" if precision < 0
+            else _format_value(lw[1], precision)
+        )
+        interval = (
+            f"[{lower}, {upper}]"
+        )
+        row += f"{interval:>28}"
         if final_position is not None:
-            row += f"{final_position[i]:>15.5g}"
+            position = (
+                f"{final_position[i]:.5g}"
+                if precision < 0
+                else _format_value(final_position[i], precision)
+            )
+            row += f"{position:>15}"
         lines.append(row)
     if len(names) > 1:
         sd = np.sqrt(np.diag(result.covariance))
@@ -1181,7 +1259,9 @@ def format_optimum_uncertainty(
         ))
     if resolution is not None:
         lines.append("setpoint resolution: " + ", ".join(
-            f"{n} {r:g}" for n, r in zip(names, resolution)
+            f"{n} {r:g}" if digits[i] < 0
+            else f"{n} {_format_value(r, int(digits[i]))}"
+            for i, (n, r) in enumerate(zip(names, resolution))
         ))
     if result.edge_fraction > 0.05:
         lines.append(
@@ -1604,12 +1684,15 @@ def _validate_verbose(verbose: int | bool) -> int:
     raise ValueError("verbose must be 0, 1 or 2 (or False/True)")
 
 
-def _print_best_measured(observations: Sequence[Observation]) -> None:
+def _print_best_measured(
+    observations: Sequence[Observation],
+    precisions: Sequence[int] | None = None,
+) -> None:
     """Report the best observed position without another GP fit."""
     best = min(observations, key=lambda obs: obs.metric)
     print(
         "     best measured minimum: "
-        f"x={np.array2string(best.coordinate, precision=5)}, "
+        f"x={_format_coordinate(best.coordinate, precisions, default_precision=5)}, "
         f"metric={best.metric:.8g}"
     )
 
@@ -1621,6 +1704,7 @@ def _print_minimum_estimate(
     random_state: int,
     n_points: int = 1024,
     gp_prior: Optional[GPPrior] = None,
+    precisions: Sequence[int] | None = None,
 ) -> None:
     """Print current best observation and the GP posterior-mean minimum.
 
@@ -1634,7 +1718,7 @@ def _print_minimum_estimate(
     Fit with the same seed as the NEXT KG iteration. That way a bound warning
     here is consistent with warning-triggered exploration on the next step.
     """
-    _print_best_measured(observations)
+    _print_best_measured(observations, precisions)
     try:
         x_est, value_est, fit_ok, _ = _model_minimum_or_best_measurement(
             observations, bounds, random_state=random_state, n_points=n_points,
@@ -1652,7 +1736,7 @@ def _print_minimum_estimate(
     if fit_ok:
         print(
             "     GP estimated minimum: "
-            f"x={np.array2string(x_est, precision=5)}, "
+            f"x={_format_coordinate(x_est, precisions, default_precision=5)}, "
             f"predicted_metric={value_est:.8g} "
             f"(posterior mean, {n_points} Sobol points + measurements)"
         )
@@ -1908,7 +1992,7 @@ def search_minimum(
             latest = observations[-1]
             message = (
                 f"{len(observations):3d}: "
-                f"x={np.array2string(latest.coordinate, precision=6)}, "
+                f"x={_format_coordinate(latest.coordinate, coordinate_precisions)}, "
                 f"current_metric={latest.metric:.8g}"
             )
             if noise_std is not None:
@@ -1921,9 +2005,10 @@ def search_minimum(
                         random_state=random_state + len(observations),
                         n_points=minimum_estimate_points,
                         gp_prior=gp_prior,
+                        precisions=coordinate_precisions,
                     )
                 else:
-                    _print_best_measured(observations)
+                    _print_best_measured(observations, coordinate_precisions)
 
         return noise_std
 
@@ -1942,7 +2027,7 @@ def search_minimum(
         if verbose and len(observations) < n_initial:
             print(
                 f"{len(observations):3d}: "
-                f"x={np.array2string(coordinate, precision=6)}, "
+                f"x={_format_coordinate(coordinate, coordinate_precisions)}, "
                 "estimated minimum pending (collecting initial design)"
             )
 
@@ -1956,7 +2041,7 @@ def search_minimum(
         if verbose and len(observations) < n_initial:
             print(
                 f"{len(observations):3d}: "
-                f"x={np.array2string(best_initial.coordinate, precision=6)}, "
+                f"x={_format_coordinate(best_initial.coordinate, coordinate_precisions)}, "
                 "estimated minimum pending (collecting initial design)"
             )
 
@@ -2012,7 +2097,7 @@ def search_minimum(
         if verbose >= 2:
             print(
                 "     next="
-                f"{np.array2string(coordinate, precision=6)}, "
+                f"{_format_coordinate(coordinate, coordinate_precisions)}, "
                 f"strategy={'random' if proposal.random_exploration else 'KG'}, "
                 f"KG={kg:.6g}, noise_sigma={noise_std:.6g}"
             )
