@@ -67,13 +67,18 @@ def minimize_plan(
     ``extract_metrics(measurements, first_set=False)`` recomputes all scores.
 
     ``final_position``: 'best_measured', 'model', or 'last'. The model minimum
-    is *predicted*, not necessarily measured; 'best_measured' is safer.
+    is *predicted*, not necessarily measured. In ``model`` mode one measurement
+    is reserved within ``max_measurements`` to verify it. The GP point is kept
+    only if that measurement is no more than two estimated noise standard
+    deviations worse than the best measured point; otherwise the plan returns
+    to the best measured point.
     A GP fit warning (including constant_value/length_scale bound warnings)
     makes the next acquisition a random, unmeasured point in ``bounds``.
     The plan refits after each random measurement and resumes KG selection
     once fitting is warning-free. ``max_measurements`` is a hard limit.
     ``max_acquisitions`` optionally rejects a measurement budget larger than
-    the capacity of the acquisition backend before any device is moved.
+    the capacity of the acquisition backend before any device is moved. It
+    includes the model-minimum verification measurement when enabled.
     Initial coordinates are measured once before repeating the best-scoring
     one; repeats are capped by the remaining measurement budget.
     If ``accuracy_noise_multiplier`` is set, it overrides ``accuracy`` with
@@ -82,11 +87,11 @@ def minimize_plan(
     If the final GP still warns, the best measured point is returned.
     On exceptions the starting motor values are restored when possible.
     ``verbose`` controls progress reporting: 0 = quiet, 1 = measurements,
-    best measured coordinate and fit warnings, 2 = level 1 plus GP-predicted
-    minimum and proposal diagnostics. True/False map to 2/0 for compatibility.
-    Only level 2 runs the extra progress GP fits using
-    ``minimum_estimate_points`` Sobol points; these never move devices. A GP
-    warning suppresses untrusted model estimates. No nested RunEngine or
+    best measured coordinate, final GP minimum and fit warnings, 2 = level 1
+    plus interim GP-predicted minima and proposal diagnostics. True/False map
+    to 2/0 for compatibility. Only level 2 runs the extra progress GP fits
+    using ``minimum_estimate_points`` Sobol points; these never move devices.
+    A GP warning suppresses untrusted model estimates. No nested RunEngine or
     ``genie_python`` commands are used.
     ``accuracy_fraction`` (optional) makes the KG stopping threshold a fixed
     FRACTION OF THE SIGNAL FOUND, in metric units, re-evaluated every
@@ -142,6 +147,11 @@ def minimize_plan(
             "accuracy or accuracy_noise_multiplier must be finite and > 0, "
             "initial_repeats >= 2 and max_measurements >= 2 required"
         )
+    if final_position == "model" and max_measurements < 3:
+        raise ValueError(
+            "max_measurements must be at least 3 when final_position='model' "
+            "to reserve a confirmation measurement"
+        )
     if max_acquisitions is not None:
         if (
             isinstance(max_acquisitions, bool)
@@ -158,6 +168,8 @@ def minimize_plan(
         raise ValueError("settle_seconds must be >= 0")
     if final_position not in ("best_measured", "model", "last"):
         raise ValueError("final_position must be 'best_measured', 'model', or 'last'")
+    confirmation_reserve = 1 if final_position == "model" else 0
+    search_measurement_limit = max_measurements - confirmation_reserve
     if (isinstance(minimum_estimate_points, bool)
             or not isinstance(minimum_estimate_points, int)
             or not 2 <= minimum_estimate_points <= 65536):
@@ -203,7 +215,7 @@ def minimize_plan(
         if callable(on_measurement):
             on_measurement(observations)
 
-    def recalculate(first_set=False):
+    def recalculate(first_set=False, *, report_progress=True):
         _recompute_all_metrics(observations, extract_metrics, first_set)
         noise = None
         try:
@@ -215,7 +227,7 @@ def minimize_plan(
             on_observations(observations, noise)
         if progress_callback is not None:
             progress_callback(observations, noise)
-        if verbose:
+        if verbose and report_progress:
             if noise is not None:
                 if verbose >= 2:
                     _print_minimum_estimate(
@@ -228,10 +240,10 @@ def minimize_plan(
                     _print_best_measured(observations)
 
     try:
-        n_initial_design = min(len(starts), max_measurements - 1)
+        n_initial_design = min(len(starts), search_measurement_limit - 1)
         n_initial_repeats = min(
             initial_repeats - 1,
-            max_measurements - n_initial_design,
+            search_measurement_limit - n_initial_design,
         )
         n_initial = n_initial_design + n_initial_repeats
         for x in starts[:n_initial_design]:
@@ -271,7 +283,7 @@ def minimize_plan(
                     f"{accuracy_noise_multiplier:.6g})"
                 )
 
-        while len(observations) < max_measurements:
+        while len(observations) < search_measurement_limit:
             try:
                 proposal = next_coordinate_with_warning_recovery(
                     observations, b, steps, digits,
@@ -354,13 +366,73 @@ def minimize_plan(
         )
         if result.converged:
             print(
-                f"Required accuracy reached: optimum found "
+                f"Required search accuracy reached "
                 f"(KG={result.kg:.6g} < accuracy={accuracy_threshold:.6g})."
             )
-        if final_position == "model":
+        best = min(observations, key=lambda o: o.metric)
+        if verbose:
+            print(
+                "Final best measured point: "
+                f"x={np.array2string(best.coordinate, precision=5)}, "
+                f"metric={best.metric:.8g}"
+            )
+            if model_fit_ok:
+                print(
+                    "Final GP posterior-mean minimum: "
+                    f"x={np.array2string(model_position, precision=5)}, "
+                    f"predicted_metric={model_value:.8g}"
+                )
+            else:
+                print(
+                    "Final GP posterior-mean minimum unavailable; "
+                    "using the best measured point."
+                )
+        if final_position == "model" and model_fit_ok:
+            if verbose:
+                print(
+                    "Moving to GP posterior-mean minimum for confirmation: "
+                    f"x={np.array2string(model_position, precision=5)}"
+                )
+            yield from acquire_one(model_position)
+            recalculate(report_progress=False)
+            confirmation = observations[-1]
+            best = min(observations[:-1], key=lambda o: o.metric)
+            confirmation_limit = best.metric + 2 * noise
+            if verbose:
+                print(
+                    "GP-minimum confirmation: "
+                    f"metric={confirmation.metric:.8g}, "
+                    f"best_measured_metric={best.metric:.8g}, "
+                    f"acceptance_limit={confirmation_limit:.8g} "
+                    f"(best measured + 2 x noise_sigma={noise:.6g})"
+                )
+            result.n_measurements = len(observations)
+            result.estimated_noise_std = math.sqrt(
+                estimate_noise_variance(observations)
+            )
+            if confirmation.metric <= confirmation_limit:
+                if verbose:
+                    print("GP minimum confirmed; keeping the motors there.")
+            else:
+                if verbose:
+                    print(
+                        "GP minimum confirmation was worse than expected; "
+                        "returning to the best measured point."
+                    )
+                yield from move_to(best.coordinate)
+        elif final_position == "model":
+            if verbose:
+                print(
+                    "GP fit is untrusted; skipping confirmation and moving "
+                    "to the best measured point."
+                )
             yield from move_to(model_position)
         elif final_position == "best_measured":
-            best = min(observations, key=lambda o: o.metric)
+            if verbose:
+                print(
+                    "Moving to best measured point: "
+                    f"x={np.array2string(best.coordinate, precision=5)}"
+                )
             yield from move_to(best.coordinate)
         return result
     except Exception:
