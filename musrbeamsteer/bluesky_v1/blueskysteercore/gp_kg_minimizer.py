@@ -52,6 +52,7 @@ from typing import Any, Callable, Iterable, Optional, Sequence
 import numpy as np
 from numpy.polynomial.hermite import hermgauss
 from scipy.linalg import solve_triangular
+from scipy.optimize import minimize
 from scipy.stats import qmc
 from sklearn.exceptions import ConvergenceWarning
 from sklearn.gaussian_process import GaussianProcessRegressor
@@ -880,6 +881,320 @@ def extract_gp_prior(
         bounds_factor=bounds_factor,
     )
 
+@dataclass(frozen=True)
+class OptimumUncertainty:
+    """Statistical uncertainty of the optimum position, per search dimension.
+
+    All arrays are in PHYSICAL coordinate units (the motors' own units).
+
+    coordinate    posterior-mean optimum (the GP's best estimate).
+    std           1-sigma spread of the optimum over posterior samples.
+    covariance    full covariance matrix (axes are generally correlated).
+    ci68, ci95    central 68% / 95% intervals, shape (d, 2).
+    loss_window   per-axis extent of the region where the posterior-mean metric
+                  is within ``loss_fraction`` of its best (relative to the
+                  signal above ``baseline``). This is a TOLERANCE (how
+                  precisely the motor must be set), not an uncertainty.
+    edge_fraction fraction of samples whose optimum lies on the edge of the
+                  search bounds; a large value means the bounds, not the data,
+                  limit the answer.
+    Only the GP-posterior (statistical) part is included: not kernel
+    mis-specification, hyperparameter uncertainty, motor repeatability or
+    drift.
+    """
+
+    coordinate: np.ndarray
+    std: np.ndarray
+    covariance: np.ndarray
+    ci68: np.ndarray
+    ci95: np.ndarray
+    loss_window: np.ndarray
+    loss_fraction: float
+    edge_fraction: float
+    n_samples: int
+
+
+def _posterior_optimum_uncertainty(
+    observations: Sequence[Observation],
+    bounds: Sequence[Sequence[float]],
+    *,
+    gp_prior: Optional[GPPrior] = None,
+    n_samples: int = 1000,
+    n_points: int = 1500,
+    loss_fraction: float = 0.01,
+    baseline: float = 0.0,
+    random_state: int = 0,
+) -> OptimumUncertainty:
+    """Posterior uncertainty of the optimum position from the fitted GP.
+
+    Draws ``n_samples`` functions from the GP posterior (latent function only,
+    no measurement noise) on a set of ``n_points`` points, takes each
+    sample's minimiser, and summarises the spread. A first pass over the whole
+    search space locates the optimum; a second pass concentrates the points
+    around it (about +/-2 spreads) so that point spacing does not limit the
+    result. Raises GPFitWarning if the GP fit is not trustworthy.
+    """
+    b = _validate_bounds(bounds)
+    dimension = b.shape[0]
+    if n_samples < 100 or n_points < 200:
+        raise ValueError("n_samples must be >= 100 and n_points >= 200.")
+    if not 0 < loss_fraction <= 1:
+        raise ValueError("loss_fraction must be in (0, 1].")
+    noise_variance = estimate_noise_variance(observations)
+    gp, y_offset, y_scale, _ = _fit_gp(
+        observations, b, noise_variance,
+        random_state=random_state, gp_prior=gp_prior,
+    )
+    signal_kernel = gp.kernel_.k1          # Constant * Matern (no white noise)
+    rng = np.random.default_rng(int(random_state) + 777)
+    ls_unit = _ard_length_scales_unit(gp, dimension)
+
+    def posterior_on(points):
+        K_zX = signal_kernel(points, gp.X_train_)
+        Vz = solve_triangular(gp.L_, K_zX.T, lower=True, check_finite=False)
+        mean = K_zX @ gp.alpha_
+        cov = signal_kernel(points) - Vz.T @ Vz
+        return mean, 0.5 * (cov + cov.T)
+
+    def sample_argmins(points):
+        mean, cov = posterior_on(points)
+        w, V = np.linalg.eigh(cov)
+        root = V * np.sqrt(np.clip(w, 0.0, None))
+        draws = mean[:, None] + root @ rng.standard_normal((len(points), n_samples))
+        return mean, np.argmin(draws, axis=0)
+
+    # Pass 1: whole space (Sobol) + a cloud around the posterior-mean optimum.
+    sobol = qmc.Sobol(d=dimension, scramble=True, seed=int(random_state)).random(
+        n_points // 2
+    )
+    mean0 = gp.predict(sobol)
+    centre = sobol[int(np.argmin(mean0))]
+    cloud = np.clip(
+        centre + rng.normal(size=(n_points - len(sobol), dimension))
+        * np.clip(0.5 * ls_unit, 0.02, 0.25), 0.0, 1.0,
+    )
+    pts1 = np.vstack([sobol, cloud, centre[None, :]])
+    _, idx1 = sample_argmins(pts1)
+    first = pts1[idx1]
+    mu1, sd1 = first.mean(axis=0), first.std(axis=0)
+
+    # Pass 2: concentrate points where the optimum can plausibly be.
+    width = np.maximum(2.0 * sd1, 0.01)
+    pts2 = np.clip(
+        mu1 + rng.normal(size=(n_points, dimension)) * width, 0.0, 1.0,
+    )
+    pts2 = np.vstack([pts2, first[: n_points // 10]])
+    mean2, idx2 = sample_argmins(pts2)
+    opt_unit = pts2[idx2]                                   # (n_samples, d)
+    opt = np.array([_from_unit(u, b) for u in opt_unit])
+
+    # Posterior-mean optimum and loss window (physical units).
+    grid = np.vstack([pts1, pts2])
+    mean_all = gp.predict(grid) * y_scale + y_offset
+    best = int(np.argmin(mean_all))
+    best_value = mean_all[best]
+    signal = abs(best_value - baseline)
+    in_window = mean_all <= best_value + loss_fraction * signal
+    phys_grid = np.array([_from_unit(u, b) for u in grid[in_window]])
+    loss_window = np.column_stack([phys_grid.min(axis=0), phys_grid.max(axis=0)])
+
+    on_edge = np.any(
+        (opt_unit <= 1e-9) | (opt_unit >= 1.0 - 1e-9), axis=1
+    )
+    return OptimumUncertainty(
+        coordinate=_from_unit(grid[best], b),
+        std=opt.std(axis=0, ddof=1),
+        covariance=np.atleast_2d(np.cov(opt, rowvar=False)),
+        ci68=np.percentile(opt, [16, 84], axis=0).T,
+        ci95=np.percentile(opt, [2.5, 97.5], axis=0).T,
+        loss_window=loss_window,
+        loss_fraction=float(loss_fraction),
+        edge_fraction=float(np.mean(on_edge)),
+        n_samples=int(n_samples),
+    )
+
+
+def _bootstrap_optimum_uncertainty(
+    observations: Sequence[Observation],
+    bounds: Sequence[Sequence[float]],
+    *,
+    gp_prior: Optional[GPPrior] = None,
+    n_boot: int = 200,
+    loss_fraction: float = 0.01,
+    baseline: float = 0.0,
+    random_state: int = 0,
+) -> OptimumUncertainty:
+    """Parametric-bootstrap uncertainty of the reported optimum.
+
+    Asks: if the same points were measured again with fresh noise, how much
+    would the GP's posterior-mean optimum move? The fitted GP gives the
+    noise-free metric at each measured point and the noise level; synthetic
+    data sets are drawn from them, the GP is refitted with its hyperparameters
+    held fixed, and the optimum of each refit is located by local polishing
+    from the original optimum. This directly propagates the METRIC NOISE onto
+    the motor axes through the model. It does not include hyperparameter or
+    kernel uncertainty, nor the adaptivity of the design.
+    """
+    b = _validate_bounds(bounds)
+    d = b.shape[0]
+    if n_boot < 50:
+        raise ValueError("n_boot must be >= 50.")
+    if not 0 < loss_fraction <= 1:
+        raise ValueError("loss_fraction must be in (0, 1].")
+    noise_variance = estimate_noise_variance(observations)
+    gp, y_offset, y_scale, _ = _fit_gp(
+        observations, b, noise_variance,
+        random_state=random_state, gp_prior=gp_prior,
+    )
+    signal_kernel = gp.kernel_.k1
+    noise_sd = float(np.sqrt(gp.kernel_.k2.noise_level))
+    X = gp.X_train_
+    latent = signal_kernel(X, X) @ gp.alpha_          # noise-free metric at X
+    rng = np.random.default_rng(int(random_state) + 4242)
+    unit_bounds = [(0.0, 1.0)] * d
+
+    def polish(model, start):
+        res = minimize(
+            lambda u: float(model.predict(u[None, :])[0]), start,
+            bounds=unit_bounds, method="L-BFGS-B",
+        )
+        return np.clip(res.x, 0.0, 1.0)
+
+    sobol = qmc.Sobol(d=d, scramble=True, seed=int(random_state)).random(512)
+    start = polish(gp, np.vstack([sobol, X])[int(np.argmin(
+        gp.predict(np.vstack([sobol, X]))))])
+    optima = np.empty((n_boot, d))
+    for k in range(n_boot):
+        y_b = latent + noise_sd * rng.standard_normal(len(latent))
+        model = GaussianProcessRegressor(
+            kernel=gp.kernel_, optimizer=None, alpha=1e-10, normalize_y=False,
+        ).fit(X, y_b)
+        optima[k] = polish(model, start)
+    opt = np.array([_from_unit(u, b) for u in optima])
+
+    # Loss window from the original posterior mean (a tolerance, not an error).
+    ls_unit = _ard_length_scales_unit(gp, d)
+    cloud = np.clip(
+        start + rng.normal(size=(2000, d)) * np.clip(0.5 * ls_unit, 0.02, 0.25),
+        0.0, 1.0,
+    )
+    grid = np.vstack([cloud, start[None, :]])
+    mean_all = gp.predict(grid) * y_scale + y_offset
+    best_value = float(mean_all.min())
+    signal = abs(best_value - baseline)
+    inside = mean_all <= best_value + loss_fraction * signal
+    phys = np.array([_from_unit(u, b) for u in grid[inside]])
+    on_edge = np.any((optima <= 1e-9) | (optima >= 1.0 - 1e-9), axis=1)
+    return OptimumUncertainty(
+        coordinate=_from_unit(start, b),
+        std=opt.std(axis=0, ddof=1),
+        covariance=np.atleast_2d(np.cov(opt, rowvar=False)),
+        ci68=np.percentile(opt, [16, 84], axis=0).T,
+        ci95=np.percentile(opt, [2.5, 97.5], axis=0).T,
+        loss_window=np.column_stack([phys.min(axis=0), phys.max(axis=0)]),
+        loss_fraction=float(loss_fraction),
+        edge_fraction=float(np.mean(on_edge)),
+        n_samples=int(n_boot),
+    )
+
+
+def optimum_uncertainty(
+    observations: Sequence[Observation],
+    bounds: Sequence[Sequence[float]],
+    *,
+    method: str = "bootstrap",
+    gp_prior: Optional[GPPrior] = None,
+    loss_fraction: float = 0.01,
+    baseline: float = 0.0,
+    random_state: int = 0,
+    **kwargs,
+) -> OptimumUncertainty:
+    """Statistical uncertainty of the final position, in motor units.
+
+    method="bootstrap": spread of the reported optimum under re-measurement
+        noise (see ``_bootstrap_optimum_uncertainty``). Use this as the
+        quoted 1-sigma.
+    method="posterior": spread of the optimum over GP-posterior samples. This
+        is conservative: with the Matern-3/2 prior it was several times wider
+        than the actual error in tests on smooth surfaces, so treat it as an
+        upper bound.
+    Raises GPFitWarning if the GP fit is not trustworthy.
+    """
+    common = dict(gp_prior=gp_prior, loss_fraction=loss_fraction,
+                  baseline=baseline, random_state=random_state, **kwargs)
+    if method == "bootstrap":
+        return _bootstrap_optimum_uncertainty(observations, bounds, **common)
+    if method == "posterior":
+        return _posterior_optimum_uncertainty(observations, bounds, **common)
+    raise ValueError("method must be 'bootstrap' or 'posterior'")
+
+
+def _ard_length_scales_unit(gp: GaussianProcessRegressor, dimension: int) -> np.ndarray:
+    try:
+        ls = np.broadcast_to(
+            np.atleast_1d(gp.kernel_.k1.k2.length_scale).astype(float), (dimension,)
+        )
+        if np.all(np.isfinite(ls)):
+            return np.array(ls)
+    except Exception:
+        pass
+    return np.full(dimension, 0.3)
+
+
+def format_optimum_uncertainty(
+    names: Sequence[str],
+    result: OptimumUncertainty,
+    *,
+    conservative: Optional[OptimumUncertainty] = None,
+    final_position: Optional[Sequence[float]] = None,
+    resolution: Optional[Sequence[float]] = None,
+) -> str:
+    """Human-readable table of the final position and its uncertainty.
+
+    ``result`` is the bootstrap estimate (quoted as 1-sigma); ``conservative``
+    is the optional GP-posterior estimate, shown as an upper-bound interval.
+    """
+    header = f"{'PV':<22}{'model optimum':>14}{'1-sigma':>10}"
+    if conservative is not None:
+        header += f"{'upper-bound 95% interval':>30}"
+    header += f"{f'{100 * result.loss_fraction:g}%-loss window':>28}"
+    if final_position is not None:
+        header += f"{'motor left at':>15}"
+    lines = [header]
+    for i, name in enumerate(names):
+        row = f"{name:<22}{result.coordinate[i]:>14.5g}{result.std[i]:>10.3g}"
+        if conservative is not None:
+            ci = conservative.ci95[i]
+            row += f"{f'[{ci[0]:.5g}, {ci[1]:.5g}]':>30}"
+        lw = result.loss_window[i]
+        row += f"{f'[{lw[0]:.5g}, {lw[1]:.5g}]':>28}"
+        if final_position is not None:
+            row += f"{final_position[i]:>15.5g}"
+        lines.append(row)
+    if len(names) > 1:
+        sd = np.sqrt(np.diag(result.covariance))
+        with np.errstate(divide="ignore", invalid="ignore"):
+            corr = result.covariance / np.outer(sd, sd)
+        lines.append("correlation: " + "; ".join(
+            f"{names[i]}-{names[j]} {corr[i, j]:+.2f}"
+            for i in range(len(names)) for j in range(i + 1, len(names))
+        ))
+    if resolution is not None:
+        lines.append("setpoint resolution: " + ", ".join(
+            f"{n} {r:g}" for n, r in zip(names, resolution)
+        ))
+    if result.edge_fraction > 0.05:
+        lines.append(
+            f"WARNING: {100 * result.edge_fraction:.0f}% of resampled optima lie "
+            "on the search-bound edge: the bounds limit this result."
+        )
+    lines.append(
+        "1-sigma: spread of the optimum under re-measurement noise (tests on a "
+        "toy problem found it ~1.3-2x too small; treat as a lower estimate). "
+        "Upper-bound interval: GP-posterior, conservative. Excludes kernel "
+        "mis-specification, motor repeatability and drift."
+    )
+    return "\n".join(lines)
 
 def trust_region_bounds(
     bounds: Sequence[Sequence[float]],
