@@ -95,6 +95,12 @@ class SteeringConfigGUI(tk.Tk):
         self.initial_edge_margin = tk.DoubleVar(value=defaults.initial_edge_margin_fraction)
         self.max_measurements = tk.IntVar(value=defaults.max_measurements)
         self.initial_repeats = tk.IntVar(value=defaults.initial_repeats)
+        self.minimum_adaptive_points = tk.IntVar(
+            value=defaults.minimum_adaptive_points
+        )
+        self.minimum_consecutive_stopping_measurements = tk.IntVar(
+            value=defaults.minimum_consecutive_stopping_measurements
+        )
         self.verbose = tk.IntVar(value=defaults.verbose)
         self.min_estimate_points = tk.IntVar(value=defaults.minimum_estimate_points)
         self.final_position = tk.StringVar(
@@ -385,15 +391,28 @@ class SteeringConfigGUI(tk.Tk):
         self._add_row(self.tab_optimiser, 1, "Max Measurements:", ttk.Entry(self.tab_optimiser, textvariable=self.max_measurements))
         self._add_row(self.tab_optimiser, 2, "Initial Repeats:", ttk.Entry(self.tab_optimiser, textvariable=self.initial_repeats))
         self._add_row(
-            self.tab_optimiser, 3, "Verbose Level:",
+            self.tab_optimiser, 3,
+            "Minimum Adaptive Points (after initial design; 0=disabled):",
+            ttk.Entry(self.tab_optimiser, textvariable=self.minimum_adaptive_points),
+        )
+        self._add_row(
+            self.tab_optimiser, 4,
+            "Consecutive Stopping Measurements (0=disabled):",
+            ttk.Entry(
+                self.tab_optimiser,
+                textvariable=self.minimum_consecutive_stopping_measurements,
+            ),
+        )
+        self._add_row(
+            self.tab_optimiser, 5, "Verbose Level:",
             ttk.Combobox(self.tab_optimiser, textvariable=self.verbose, values=[0, 1, 2], state="readonly")
         )
         self.min_est_entry = ttk.Entry(self.tab_optimiser, textvariable=self.min_estimate_points)
-        self._add_row(self.tab_optimiser, 4, "Minimum Estimate Points (Verbose=2):", self.min_est_entry)
-        self._add_row(self.tab_optimiser, 5, "Metric Alpha:", ttk.Entry(self.tab_optimiser, textvariable=self.metric_alpha))
-        self._add_row(self.tab_optimiser, 6, "Background Asymmetry:", ttk.Entry(self.tab_optimiser, textvariable=self.background_asym))
+        self._add_row(self.tab_optimiser, 6, "Minimum Estimate Points (Verbose=2):", self.min_est_entry)
+        self._add_row(self.tab_optimiser, 7, "Metric Alpha:", ttk.Entry(self.tab_optimiser, textvariable=self.metric_alpha))
+        self._add_row(self.tab_optimiser, 8, "Background Asymmetry:", ttk.Entry(self.tab_optimiser, textvariable=self.background_asym))
         self._add_row(
-            self.tab_optimiser, 7, "Final Motor Position:",
+            self.tab_optimiser, 9, "Final Motor Position:",
             ttk.Combobox(
                 self.tab_optimiser,
                 textvariable=self.final_position,
@@ -407,11 +426,11 @@ class SteeringConfigGUI(tk.Tk):
                 "GP option uses one final measurement; if it is worse than "
                 "the best measured metric by > 2 x noise sigma, return to best."
             ),
-        ).grid(row=8, column=0, columnspan=2, sticky="w")
+        ).grid(row=10, column=0, columnspan=2, sticky="w")
 
         # Stopping threshold
         thresh_frame = ttk.LabelFrame(self.tab_optimiser, text="Stopping Threshold", padding=8)
-        thresh_frame.grid(row=9, column=0, columnspan=2, sticky="ew", pady=(10, 0))
+        thresh_frame.grid(row=11, column=0, columnspan=2, sticky="ew", pady=(10, 0))
         self._add_row(
             thresh_frame, 0, "Mode:",
             ttk.Combobox(thresh_frame, textvariable=self.accuracy_mode,
@@ -734,6 +753,10 @@ class SteeringConfigGUI(tk.Tk):
             duration=duration,
             max_measurements=self.max_measurements.get(),
             initial_repeats=self.initial_repeats.get(),
+            minimum_adaptive_points=self.minimum_adaptive_points.get(),
+            minimum_consecutive_stopping_measurements=(
+                self.minimum_consecutive_stopping_measurements.get()
+            ),
             verbose=self.verbose.get(),
             minimum_estimate_points=self.min_estimate_points.get(),
             final_position=FINAL_POSITION_LABELS[self.final_position.get()],

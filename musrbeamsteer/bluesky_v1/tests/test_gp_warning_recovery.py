@@ -258,6 +258,92 @@ def test_final_model_warning_adds_random_point_before_convergence(monkeypatch):
     assert all(-1 <= x[0] <= 1 for x in seen)
 
 
+def test_sync_waits_for_adaptive_points_and_consecutive_below_threshold(monkeypatch):
+    seen = []
+    kg_values = iter([0.0, 0.0, 1.0, 0.0, 0.0])
+    coordinates = iter([0.2, 0.3, 0.4, 0.5, 0.6])
+
+    def proposal(*args, **kwargs):
+        return gp.NextCoordinate(
+            np.array([next(coordinates)]),
+            next(kg_values),
+            0.01,
+        )
+
+    monkeypatch.setattr(gp, 'next_coordinate_with_warning_recovery', proposal)
+    monkeypatch.setattr(
+        gp,
+        '_model_minimum_or_best_measurement',
+        lambda *args, **kwargs: (np.array([0.0]), 0.0, True, ()),
+    )
+    monkeypatch.setattr(gp, 'extract_gp_prior', lambda *args, **kwargs: None)
+
+    result = gp.search_minimum(
+        accuracy=0.1,
+        bounds=[(-1.0, 1.0)],
+        get_measurement=lambda x: (
+            seen.append(np.array(x).copy())
+            or {'metric': float(x[0] ** 2) + 0.001 * len(seen)}
+        ),
+        extract_metrics=simple_metrics,
+        initial_coordinates=[(0.0,), (0.5,)],
+        initial_repeats=2,
+        max_measurements=10,
+        minimum_adaptive_points=2,
+        minimum_consecutive_stopping_measurements=2,
+        precisions=[3],
+        verbose=False,
+    )
+
+    assert result.n_measurements == 7
+    assert result.converged
+    assert len(seen) == 7
+
+
+def test_plan_waits_for_adaptive_points_and_consecutive_below_threshold(
+    monkeypatch,
+):
+    install_fake_bluesky(monkeypatch)
+    seen = []
+    kg_values = iter([0.0, 0.0, 1.0, 0.0, 0.0])
+    coordinates = iter([0.2, 0.3, 0.4, 0.5, 0.6])
+
+    def proposal(*args, **kwargs):
+        return gp.NextCoordinate(
+            np.array([next(coordinates)]),
+            next(kg_values),
+            0.01,
+        )
+
+    monkeypatch.setattr(
+        integration, 'next_coordinate_with_warning_recovery', proposal
+    )
+    monkeypatch.setattr(
+        integration,
+        '_model_minimum_or_best_measurement',
+        lambda *args, **kwargs: (np.array([0.0]), 0.0, True, ()),
+    )
+    monkeypatch.setattr(integration, 'extract_gp_prior', lambda *args, **kwargs: None)
+
+    result = consume(integration.minimize_plan(
+        [FakeMotor(0.4)],
+        [(-1.0, 1.0)],
+        make_acquisition(seen),
+        simple_metrics,
+        initial_coordinates=[(0.0,), (0.5,)],
+        initial_repeats=2,
+        max_measurements=10,
+        minimum_adaptive_points=2,
+        minimum_consecutive_stopping_measurements=2,
+        precisions=[3],
+        verbose=False,
+    ))
+
+    assert result.n_measurements == 7
+    assert result.converged
+    assert len(seen) == 7
+
+
 def test_sync_final_model_warning_prevents_premature_stopping(monkeypatch):
     fit_sizes = []
 
@@ -283,3 +369,4 @@ def test_sync_final_model_warning_prevents_premature_stopping(monkeypatch):
     assert result.n_measurements == 4
     assert result.random_explorations == 1
     assert result.converged
+    assert result.model_fit_ok

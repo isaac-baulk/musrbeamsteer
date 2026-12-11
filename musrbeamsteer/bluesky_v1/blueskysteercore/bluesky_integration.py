@@ -23,6 +23,7 @@ from .gp_kg_minimizer import (
     GPPrior, extract_gp_prior,
     Observation, SearchResult, _validate_bounds, _validate_minimum_step_sizes,
     _validate_precisions, _validate_coordinate, _round_coordinate,
+    _validate_minimum_measurement_counts,
     default_initial_coordinates,
     _recompute_all_metrics, estimate_noise_variance,
     next_coordinate_with_warning_recovery, _model_minimum_or_best_measurement,
@@ -43,6 +44,8 @@ def minimize_plan(
     initial_coordinates: Iterable[Sequence[float]] | None = None,
     initial_repeats: int = 2,
     max_measurements: int = 30,
+    minimum_adaptive_points: int = 0,
+    minimum_consecutive_stopping_measurements: int = 0,
     max_acquisitions: int | None = None,
     minimum_step_sizes: Sequence[float] | None = None,
     precisions: Sequence[int] | None = None,
@@ -82,6 +85,11 @@ def minimize_plan(
     includes the model-minimum verification measurement when enabled.
     Initial coordinates are measured once before repeating the best-scoring
     one; repeats are capped by the remaining measurement budget.
+    ``minimum_adaptive_points`` requires that many measurements after the
+    initial design before KG-based stopping is allowed.
+    ``minimum_consecutive_stopping_measurements`` requires that many
+    consecutive post-design measurement states with KG below the stopping
+    threshold. Both default to zero, preserving immediate stopping.
     If ``accuracy_noise_multiplier`` is set, it overrides ``accuracy`` with
     that multiplier times the measured single-acquisition noise standard
     deviation, estimated from repeats of the best-scoring initial coordinate.
@@ -113,6 +121,12 @@ def minimize_plan(
 
     b = _validate_bounds(bounds)
     verbose = _validate_verbose(verbose)
+    minimum_adaptive_points, minimum_consecutive_stopping_measurements = (
+        _validate_minimum_measurement_counts(
+            minimum_adaptive_points,
+            minimum_consecutive_stopping_measurements,
+        )
+    )
     if len(motors) != len(b) or not motors:
         raise ValueError("motors and bounds must have matching nonzero lengths")
     if len({id(m) for m in motors}) != len(motors):
@@ -183,9 +197,27 @@ def minimize_plan(
     if not starts:
         raise ValueError("at least one initial coordinate required")
 
+    n_initial_design = min(len(starts), search_measurement_limit - 1)
+    n_initial_repeats = min(
+        initial_repeats - 1,
+        search_measurement_limit - n_initial_design,
+    )
+    n_initial = n_initial_design + n_initial_repeats
+    required_adaptive_points = max(
+        minimum_adaptive_points,
+        minimum_consecutive_stopping_measurements,
+    )
+    if search_measurement_limit - n_initial < required_adaptive_points:
+        raise ValueError(
+            "max_measurements does not leave room for the requested minimum "
+            "adaptive points and consecutive stopping measurements"
+        )
+
     observations: list[Observation] = []
     converged = False
     kg = float("nan")
+    adaptive_measurements = 0
+    consecutive_stopping_measurements = 0
     accuracy_threshold = accuracy
     random_explorations = 0
     gp_warnings: list[str] = []
@@ -242,12 +274,6 @@ def minimize_plan(
                     _print_best_measured(observations, digits)
 
     try:
-        n_initial_design = min(len(starts), search_measurement_limit - 1)
-        n_initial_repeats = min(
-            initial_repeats - 1,
-            search_measurement_limit - n_initial_design,
-        )
-        n_initial = n_initial_design + n_initial_repeats
         for x in starts[:n_initial_design]:
             yield from acquire_one(x)
             if verbose and len(observations) < n_initial:
@@ -309,7 +335,21 @@ def minimize_plan(
                 )
             # Check the final model before declaring convergence: a different
             # GP fit seed can reveal warnings even when the KG fit was clean.
-            if not proposal.random_exploration and proposal.kg < accuracy_threshold:
+            below_threshold = (
+                not proposal.random_exploration
+                and proposal.kg < accuracy_threshold
+            )
+            if proposal.random_exploration or not below_threshold:
+                consecutive_stopping_measurements = 0
+            elif adaptive_measurements > 0:
+                consecutive_stopping_measurements += 1
+
+            if (
+                below_threshold
+                and adaptive_measurements >= minimum_adaptive_points
+                and consecutive_stopping_measurements
+                >= minimum_consecutive_stopping_measurements
+            ):
                 _, _, fit_ok, fit_warnings = _model_minimum_or_best_measurement(
                     observations, b, random_state=random_state + 99999,
                     gp_prior=gp_prior,
@@ -327,6 +367,7 @@ def minimize_plan(
                     if verbose:
                         print("No new random coordinate after final-model fit warning")
                     break
+                consecutive_stopping_measurements = 0
 
             coordinate, kg = proposal.coordinate, proposal.kg
             if proposal.random_exploration:
@@ -343,6 +384,7 @@ def minimize_plan(
                     f"KG={kg:.6g}, noise_sigma={proposal.noise_std:.6g}"
                 )
             yield from acquire_one(coordinate)
+            adaptive_measurements += 1
             recalculate()
 
         _recompute_all_metrics(observations, extract_metrics)

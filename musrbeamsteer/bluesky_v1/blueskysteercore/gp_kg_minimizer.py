@@ -150,6 +150,29 @@ class NextCoordinate:
     warning_messages: tuple[str, ...] = ()
 
 
+def _validate_minimum_measurement_counts(
+    minimum_adaptive_points: int,
+    minimum_consecutive_stopping_measurements: int,
+) -> tuple[int, int]:
+    """Validate optional post-design acquisition and stopping-count limits."""
+    for name, value in (
+        ("minimum_adaptive_points", minimum_adaptive_points),
+        (
+            "minimum_consecutive_stopping_measurements",
+            minimum_consecutive_stopping_measurements,
+        ),
+    ):
+        if (
+            isinstance(value, (bool, np.bool_))
+            or not isinstance(value, (int, np.integer))
+            or value < 0
+        ):
+            raise ValueError(f"{name} must be a non-negative integer")
+    return int(minimum_adaptive_points), int(
+        minimum_consecutive_stopping_measurements
+    )
+
+
 def _validate_bounds(bounds: Sequence[Sequence[float]]) -> np.ndarray:
     """Validate bounds and return them as a floating-point array.
 
@@ -1820,6 +1843,8 @@ def search_minimum(
     initial_coordinates: Optional[Iterable[Sequence[float]]] = None,
     initial_repeats: int = 2,
     max_measurements: int = 30,
+    minimum_adaptive_points: int = 0,
+    minimum_consecutive_stopping_measurements: int = 0,
     minimum_step_sizes: Optional[Sequence[float]] = None,
     precisions: Optional[Sequence[int]] = None,
     random_state: int = 12345,
@@ -1873,6 +1898,15 @@ def search_minimum(
         expanded in the proposed direction, subject to the bounds. Repeated
         initial measurements are preserved for noise estimation.
 
+    minimum_adaptive_points:
+        Minimum number of adaptive measurements after the initial design
+        before KG-based stopping is allowed. Defaults to 0.
+
+    minimum_consecutive_stopping_measurements:
+        Minimum number of consecutive post-design measurement states whose
+        proposed KG is below ``accuracy`` before stopping. Defaults to 0,
+        preserving immediate stopping.
+
     precisions:
         Number of decimal places allowed for each coordinate. Proposed,
         measured, reported, and final coordinates are rounded accordingly.
@@ -1918,6 +1952,12 @@ def search_minimum(
     """
     b = _validate_bounds(bounds)
     verbose = _validate_verbose(verbose)
+    minimum_adaptive_points, minimum_consecutive_stopping_measurements = (
+        _validate_minimum_measurement_counts(
+            minimum_adaptive_points,
+            minimum_consecutive_stopping_measurements,
+        )
+    )
     minimum_steps = _validate_minimum_step_sizes(
         minimum_step_sizes,
         b.shape[0],
@@ -2022,6 +2062,15 @@ def search_minimum(
         max_measurements - n_initial_design,
     )
     n_initial = n_initial_design + n_initial_repeats
+    required_adaptive_points = max(
+        minimum_adaptive_points,
+        minimum_consecutive_stopping_measurements,
+    )
+    if max_measurements - n_initial < required_adaptive_points:
+        raise ValueError(
+            "max_measurements does not leave room for the requested minimum "
+            "adaptive points and consecutive stopping measurements"
+        )
     for coordinate in initial_coordinates[:n_initial_design]:
         acquire(coordinate)
         if verbose and len(observations) < n_initial:
@@ -2050,6 +2099,8 @@ def search_minimum(
     # Also verifies that repeated coordinates exist.
     estimate_noise_variance(observations)
 
+    adaptive_measurements = 0
+    consecutive_stopping_measurements = 0
     while len(observations) < max_measurements:
         try:
             proposal = next_coordinate_with_warning_recovery(
@@ -2068,7 +2119,20 @@ def search_minimum(
         # A clean KG fit can still be followed by a warned *final* model fit
         # (the final fit uses its own random seed). Do not declare convergence
         # while there are fit warnings and unused measurement slots remain.
-        if not proposal.random_exploration and proposal.kg < accuracy:
+        below_threshold = (
+            not proposal.random_exploration and proposal.kg < accuracy
+        )
+        if proposal.random_exploration or not below_threshold:
+            consecutive_stopping_measurements = 0
+        elif adaptive_measurements > 0:
+            consecutive_stopping_measurements += 1
+
+        if (
+            below_threshold
+            and adaptive_measurements >= minimum_adaptive_points
+            and consecutive_stopping_measurements
+            >= minimum_consecutive_stopping_measurements
+        ):
             _, _, fit_ok, fit_warnings = _model_minimum_or_best_measurement(
                 observations, b, random_state=random_state + 99999,
                 gp_prior=gp_prior,
@@ -2086,6 +2150,7 @@ def search_minimum(
                 if verbose:
                     print("     No new random coordinate after final-model fit warning")
                 break
+            consecutive_stopping_measurements = 0
 
         coordinate, kg, noise_std = proposal.coordinate, proposal.kg, proposal.noise_std
         if proposal.random_exploration:
@@ -2103,6 +2168,7 @@ def search_minimum(
             )
 
         acquire(coordinate)
+        adaptive_measurements += 1
 
         # Critical for PCA/global metrics: every old metric is recomputed too.
         update_metrics_and_report()

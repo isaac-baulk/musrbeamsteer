@@ -216,6 +216,19 @@ def test_even_shape_requires_single_motor_selector():
         config.validate()
 
 
+@pytest.mark.parametrize(
+    "setting,value",
+    [
+        ("minimum_adaptive_points", -1),
+        ("minimum_consecutive_stopping_measurements", True),
+    ],
+)
+def test_stopping_measurement_counts_are_validated(setting, value):
+    config = example.SteeringConfig(**{setting: value})
+    with pytest.raises(ValueError, match=setting):
+        config.validate()
+
+
 def test_focusing_stage_accepts_cross_with_quarter_range_offsets():
     example.SteeringConfig(
         optimisation_stages=(("focusing", 1.0, "cross"),)

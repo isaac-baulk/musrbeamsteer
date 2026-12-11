@@ -20,6 +20,7 @@ from .gp_kg_minimizer import (
     GPFitWarning,
     GPPrior,
     _format_value,
+    _validate_minimum_measurement_counts,
     format_optimum_uncertainty,
     gaussian_initial_coordinates,
     optimum_uncertainty,
@@ -196,6 +197,8 @@ class SteeringConfig:
 
     max_measurements: int = 50
     initial_repeats: int = 3
+    minimum_adaptive_points: int = 0
+    minimum_consecutive_stopping_measurements: int = 0
     verbose: int = 2
     minimum_estimate_points: int = 1024
     final_position: FinalPosition = "best_measured"
@@ -247,6 +250,10 @@ class SteeringConfig:
             raise ValueError("initial_edge_margin_fraction must be in [0, 0.5)")
         if self.accuracy_mode is not None and self.accuracy_mode not in ("noise", "fraction"):
             raise ValueError("accuracy_mode must be 'noise', 'fraction', or None")
+        _validate_minimum_measurement_counts(
+            self.minimum_adaptive_points,
+            self.minimum_consecutive_stopping_measurements,
+        )
         if self.final_position not in ("best_measured", "model"):
             raise ValueError(
                 "final_position must be 'best_measured' or 'model'"
@@ -1063,13 +1070,20 @@ def make_plan(config: SteeringConfig | None = None):
                     else cfg.max_measurements
                 )
                 stage_budget = min(cfg.max_measurements, remaining)
-                required_total = required_initial + (
-                    1 if cfg.final_position == "model" else 0
+                required_adaptive = max(
+                    cfg.minimum_adaptive_points,
+                    cfg.minimum_consecutive_stopping_measurements,
+                )
+                required_total = (
+                    required_initial
+                    + required_adaptive
+                    + (1 if cfg.final_position == "model" else 0)
                 )
                 if stage_budget < required_total:
                     raise ValueError(
                         f"Not enough acquisition capacity for {selector!r}: "
-                        f"need {required_total} including any GP confirmation, "
+                        f"need {required_total} including adaptive measurements "
+                        "and any GP confirmation, "
                         f"have {stage_budget}"
                     )
 
@@ -1103,6 +1117,10 @@ def make_plan(config: SteeringConfig | None = None):
                         accuracy_baseline=cfg.accuracy_baseline,
                         initial_coordinates=initial_points,
                         initial_repeats=cfg.initial_repeats,
+                        minimum_adaptive_points=cfg.minimum_adaptive_points,
+                        minimum_consecutive_stopping_measurements=(
+                            cfg.minimum_consecutive_stopping_measurements
+                        ),
                         max_measurements=min(cfg.max_measurements, remaining),
                         max_acquisitions=(
                             remaining if dae is not None and cfg.period_per_point else None
