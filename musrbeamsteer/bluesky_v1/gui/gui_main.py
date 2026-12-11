@@ -69,58 +69,95 @@ class SteeringConfigGUI(tk.Tk):
         self._re_loop: asyncio.AbstractEventLoop | None = None
 
     def _init_vars(self) -> None:
+        defaults = SteeringConfig()
+        synthetic = defaults.synthetic
+        metric = defaults.metric
+        live_plot = defaults.live_plot
+
         # General & DAE
-        self.use_synthetic_data = tk.BooleanVar(value=True)
-        self.use_synthetic_motors = tk.BooleanVar(value=True)
-        self.instrument = tk.StringVar(value="MUSR_LONGITUDINAL")
-        self.period_per_point = tk.BooleanVar(value=True)
-        self.max_periods = tk.IntVar(value=60)
-        self.benchmark_acq = tk.BooleanVar(value=False)
+        self.use_synthetic_data = tk.BooleanVar(value=defaults.use_synthetic_data)
+        self.use_synthetic_motors = tk.BooleanVar(value=defaults.use_synthetic_motors)
+        self.instrument = tk.StringVar(value=defaults.instrument)
+        self.period_per_point = tk.BooleanVar(value=defaults.period_per_point)
+        self.max_periods = tk.IntVar(value=defaults.max_periods)
+        self.benchmark_acq = tk.BooleanVar(value=defaults.benchmark_acq)
 
         # Duration
-        self.duration_mode = tk.StringVar(value="events")
-        self.duration_value = tk.DoubleVar(value=1_000_000)
+        self.duration_mode = tk.StringVar(value=defaults.duration.unit.value)
+        self.duration_value = tk.DoubleVar(value=defaults.duration.value)
 
         # Stopping Threshold
-        self.accuracy_mode = tk.StringVar(value="fraction")
-        self.accuracy_baseline = tk.DoubleVar(value=0.01)
+        self.accuracy_mode = tk.StringVar(value=defaults.accuracy_mode or "none")
+        self.accuracy_baseline = tk.DoubleVar(value=defaults.accuracy_baseline)
 
         # Optimiser & Metrics
-        self.move_timeout = tk.DoubleVar(value=30.0)
-        self.initial_edge_margin = tk.DoubleVar(value=0.10)
-        self.max_measurements = tk.IntVar(value=50)
-        self.initial_repeats = tk.IntVar(value=3)
-        self.verbose = tk.IntVar(value=2)
-        self.min_estimate_points = tk.IntVar(value=1024)
+        self.move_timeout = tk.DoubleVar(value=defaults.move_timeout_seconds)
+        self.initial_edge_margin = tk.DoubleVar(value=defaults.initial_edge_margin_fraction)
+        self.max_measurements = tk.IntVar(value=defaults.max_measurements)
+        self.initial_repeats = tk.IntVar(value=defaults.initial_repeats)
+        self.verbose = tk.IntVar(value=defaults.verbose)
+        self.min_estimate_points = tk.IntVar(value=defaults.minimum_estimate_points)
         self.final_position = tk.StringVar(value="Best measured point")
-        self.metric_alpha = tk.DoubleVar(value=1.0)
-        self.background_asym = tk.DoubleVar(value=0.2)
-        self.metric_rebin = tk.IntVar(value=1)
-        self.min_bin_counts = tk.DoubleVar(value=10.0)
-        self.metric_t_min = tk.DoubleVar(value=0.0)
-        self.metric_t_max = tk.DoubleVar(value=30000.0)
+        self.metric_alpha = tk.DoubleVar(value=metric.alpha)
+        self.background_asym = tk.DoubleVar(value=metric.background_asymmetry)
+        self.metric_rebin = tk.IntVar(value=metric.rebin)
+        self.min_bin_counts = tk.DoubleVar(value=metric.min_bin_counts)
+        self.metric_t_min = tk.DoubleVar(value=metric.time_window_ns[0])
+        self.metric_t_max = tk.DoubleVar(value=metric.time_window_ns[1])
+        self.final_position = tk.StringVar(value=defaults.final_position)
+        self.steering_offsets = tk.StringVar(
+            value=repr(defaults.steering_initial_design_offsets)
+        )
+        self.warm_start_gp = tk.BooleanVar(value=defaults.warm_start_gp)
+        self.warm_start_bounds_factor = tk.DoubleVar(
+            value=defaults.warm_start_bounds_factor
+        )
+        self.trust_region = tk.BooleanVar(value=defaults.trust_region)
+        self.trust_region_length_scales = tk.DoubleVar(
+            value=defaults.trust_region_length_scales
+        )
+        self.trust_region_min_fraction = tk.DoubleVar(
+            value=defaults.trust_region_min_fraction
+        )
+        self.report_uncertainty = tk.BooleanVar(value=defaults.report_uncertainty)
+        self.uncertainty_loss_fraction = tk.DoubleVar(
+            value=defaults.uncertainty_loss_fraction
+        )
+        self.report_conservative_bound = tk.BooleanVar(
+            value=defaults.report_conservative_bound
+        )
 
         # Synthetic
-        self.center_str = tk.StringVar(value="[0.1, -0.3, 44.0, 59.0, 10.0]")
-        self.min_beam_sigma = tk.DoubleVar(value=2.0)
-        self.sample_half_width = tk.DoubleVar(value=5.0)
-        self.aperture_half_width = tk.StringVar(value="")  # blank -> None
-        self.steering_mm_per_unit = tk.DoubleVar(value=10.0)
-        self.quad_defocus_rate = tk.DoubleVar(value=4.0)
-        self.kt_delta = tk.DoubleVar(value=0.75)
-        self.initial_asymmetry = tk.DoubleVar(value=0.23)
-        self.random_seed = tk.IntVar(value=20261023)
+        self.center_str = tk.StringVar(value=repr(synthetic.center))
+        self.min_beam_sigma = tk.DoubleVar(value=synthetic.min_beam_sigma_mm)
+        self.sample_half_width = tk.DoubleVar(value=synthetic.sample_half_width_mm)
+        self.aperture_half_width = tk.StringVar(
+            value="" if synthetic.aperture_half_width_mm is None
+            else str(synthetic.aperture_half_width_mm)
+        )
+        self.steering_mm_per_unit = tk.DoubleVar(value=synthetic.steering_mm_per_unit)
+        self.quad_defocus_rate = tk.DoubleVar(value=synthetic.quad_defocus_rate)
+        self.kt_delta = tk.DoubleVar(value=synthetic.kt_delta_us_inv)
+        self.initial_asymmetry = tk.DoubleVar(value=synthetic.initial_asymmetry)
+        self.muon_lifetime = tk.DoubleVar(value=synthetic.muon_lifetime_us)
+        self.counts_per_good_frame = tk.DoubleVar(value=synthetic.counts_per_good_frame)
+        self.good_frames_per_second = tk.DoubleVar(value=synthetic.good_frames_per_second)
+        self.bin_width_ns = tk.DoubleVar(value=synthetic.bin_width_ns)
+        self.max_time_us = tk.DoubleVar(value=synthetic.max_time_us)
+        self.random_seed = tk.IntVar(value=defaults.random_seed)
 
         # Live Plot
-        self.plot_live = tk.BooleanVar(value=True)
-        self.plot_image_path = tk.StringVar(value="")
-        self.plot_video_path = tk.StringVar(value="")
-        self.plot_axes = tk.StringVar(value="")  # blank -> None, or e.g. (0, 1)
-        self.plot_grid_size = tk.IntVar(value=65)
-        self.plot_min_points = tk.IntVar(value=1024)
-        self.plot_asym_rebin = tk.IntVar(value=8)
-        self.plot_t_min = tk.DoubleVar(value=0.0)
-        self.plot_t_max = tk.DoubleVar(value=32000.0)
+        self.plot_live = tk.BooleanVar(value=live_plot.plot_live)
+        self.plot_image_path = tk.StringVar(value=live_plot.image_path or "")
+        self.plot_video_path = tk.StringVar(value=live_plot.video_path or "")
+        self.plot_axes = tk.StringVar(
+            value="" if live_plot.axes is None else repr(live_plot.axes)
+        )
+        self.plot_grid_size = tk.IntVar(value=live_plot.grid_size)
+        self.plot_min_points = tk.IntVar(value=live_plot.minimum_points)
+        self.plot_asym_rebin = tk.IntVar(value=live_plot.asymmetry_rebin)
+        self.plot_t_min = tk.DoubleVar(value=live_plot.asymmetry_time_window_ns[0])
+        self.plot_t_max = tk.DoubleVar(value=live_plot.asymmetry_time_window_ns[1])
 
     def _build_ui(self) -> None:
         self.notebook = ttk.Notebook(self)
@@ -132,6 +169,7 @@ class SteeringConfigGUI(tk.Tk):
         self.tab_optimiser = ttk.Frame(self.notebook, padding=10)
         self.tab_synthetic = ttk.Frame(self.notebook, padding=10)
         self.tab_plot = ttk.Frame(self.notebook, padding=10)
+        self.tab_advanced = ttk.Frame(self.notebook, padding=10)
         self.tab_monitor = RunMonitorTab(self.notebook)
 
         self.notebook.add(self.tab_general, text="General & DAE")
@@ -140,6 +178,7 @@ class SteeringConfigGUI(tk.Tk):
         self.notebook.add(self.tab_optimiser, text="Optimiser & Metrics")
         self.notebook.add(self.tab_synthetic, text="Synthetic")
         self.notebook.add(self.tab_plot, text="Live Plot")
+        self.notebook.add(self.tab_advanced, text="Advanced")
         self.notebook.add(self.tab_monitor, text="Run Monitor")
 
         self._build_general_tab()
@@ -148,6 +187,7 @@ class SteeringConfigGUI(tk.Tk):
         self._build_optimiser_tab()
         self._build_synthetic_tab()
         self._build_plot_tab()
+        self._build_advanced_tab()
 
         # Bottom action bar
         btn_bar = ttk.Frame(self, padding=(10, 0, 10, 10))
@@ -371,9 +411,9 @@ class SteeringConfigGUI(tk.Tk):
         self._add_row(
             thresh_frame, 0, "Mode:",
             ttk.Combobox(thresh_frame, textvariable=self.accuracy_mode,
-                         values=["fraction", "noise"], state="readonly")
+                         values=["fraction", "noise", "none"], state="readonly")
         )
-        self._add_row(thresh_frame, 1, "background metric fraction:", ttk.Entry(thresh_frame, textvariable=self.accuracy_baseline))
+        self._add_row(thresh_frame, 1, "Baseline Metric:", ttk.Entry(thresh_frame, textvariable=self.accuracy_baseline))
 
     def _build_synthetic_tab(self) -> None:
         self._add_row(self.tab_synthetic, 0, "True Centers (list):", ttk.Entry(self.tab_synthetic, textvariable=self.center_str))
@@ -382,6 +422,14 @@ class SteeringConfigGUI(tk.Tk):
         self._add_row(self.tab_synthetic, 3, "Aperture Half Width (blank=None):", ttk.Entry(self.tab_synthetic, textvariable=self.aperture_half_width))
         self._add_row(self.tab_synthetic, 4, "KT Delta (us^-1):", ttk.Entry(self.tab_synthetic, textvariable=self.kt_delta))
         self._add_row(self.tab_synthetic, 5, "Random Seed:", ttk.Entry(self.tab_synthetic, textvariable=self.random_seed))
+        self._add_row(self.tab_synthetic, 6, "Steering Scale (mm/unit):", ttk.Entry(self.tab_synthetic, textvariable=self.steering_mm_per_unit))
+        self._add_row(self.tab_synthetic, 7, "Quadrupole Defocus Rate:", ttk.Entry(self.tab_synthetic, textvariable=self.quad_defocus_rate))
+        self._add_row(self.tab_synthetic, 8, "Initial Asymmetry:", ttk.Entry(self.tab_synthetic, textvariable=self.initial_asymmetry))
+        self._add_row(self.tab_synthetic, 9, "Muon Lifetime (us):", ttk.Entry(self.tab_synthetic, textvariable=self.muon_lifetime))
+        self._add_row(self.tab_synthetic, 10, "Counts per Good Frame:", ttk.Entry(self.tab_synthetic, textvariable=self.counts_per_good_frame))
+        self._add_row(self.tab_synthetic, 11, "Good Frames per Second:", ttk.Entry(self.tab_synthetic, textvariable=self.good_frames_per_second))
+        self._add_row(self.tab_synthetic, 12, "Bin Width (ns):", ttk.Entry(self.tab_synthetic, textvariable=self.bin_width_ns))
+        self._add_row(self.tab_synthetic, 13, "Maximum Time (us):", ttk.Entry(self.tab_synthetic, textvariable=self.max_time_us))
 
     def _build_stages_tab(self) -> None:
         cols = ("selector", "noise_multiplier", "initial_shape")
@@ -511,9 +559,9 @@ class SteeringConfigGUI(tk.Tk):
         ttk.Label(self.tab_plot, text="Save Image Path (optional):").grid(row=1, column=0, sticky="w", pady=4)
         ttk.Entry(self.tab_plot, textvariable=self.plot_image_path).grid(row=1, column=1, sticky="ew", pady=4)
         ttk.Button(self.tab_plot, text="Browse...", command=self._browse_plot_path).grid(row=1, column=2, padx=(5, 0))
-        ttk.Label(self.tab_plot, text="Save Plot Video (optional):").grid(row=2, column=0, sticky="w", pady=4)
+        ttk.Label(self.tab_plot, text="Save Video Path (optional):").grid(row=2, column=0, sticky="w", pady=4)
         ttk.Entry(self.tab_plot, textvariable=self.plot_video_path).grid(row=2, column=1, sticky="ew", pady=4)
-        ttk.Button(self.tab_plot, text="Browse...", command=self._browse_plot_video_path).grid(row=2, column=2, padx=(5, 0))
+        ttk.Button(self.tab_plot, text="Browse...", command=self._browse_video_path).grid(row=2, column=2, padx=(5, 0))
         self.tab_plot.columnconfigure(1, weight=1)
 
         # Conditionally active plot options
@@ -523,17 +571,60 @@ class SteeringConfigGUI(tk.Tk):
         self._add_row(self.plot_options_frame, 1, "Grid Size:", ttk.Entry(self.plot_options_frame, textvariable=self.plot_grid_size))
         self._add_row(self.plot_options_frame, 2, "Minimum Points:", ttk.Entry(self.plot_options_frame, textvariable=self.plot_min_points))
         self._add_row(self.plot_options_frame, 3, "Asymmetry Rebin:", ttk.Entry(self.plot_options_frame, textvariable=self.plot_asym_rebin))
+        self._add_row(self.plot_options_frame, 4, "Asymmetry Time Min (ns):", ttk.Entry(self.plot_options_frame, textvariable=self.plot_t_min))
+        self._add_row(self.plot_options_frame, 5, "Asymmetry Time Max (ns):", ttk.Entry(self.plot_options_frame, textvariable=self.plot_t_max))
+
+    def _build_advanced_tab(self) -> None:
+        self._add_row(
+            self.tab_advanced, 0, "Final Position:",
+            ttk.Combobox(
+                self.tab_advanced, textvariable=self.final_position,
+                values=["best_measured", "model"], state="readonly",
+            ),
+        )
+        self._add_row(
+            self.tab_advanced, 1, "Steering Initial Design Offsets (dict):",
+            ttk.Entry(self.tab_advanced, textvariable=self.steering_offsets),
+        )
+        ttk.Checkbutton(
+            self.tab_advanced, text="Warm-start GP", variable=self.warm_start_gp
+        ).grid(row=2, column=0, columnspan=2, sticky="w")
+        self._add_row(
+            self.tab_advanced, 3, "Warm-start Bounds Factor:",
+            ttk.Entry(self.tab_advanced, textvariable=self.warm_start_bounds_factor),
+        )
+        ttk.Checkbutton(
+            self.tab_advanced, text="Use Trust Region", variable=self.trust_region
+        ).grid(row=4, column=0, columnspan=2, sticky="w")
+        self._add_row(
+            self.tab_advanced, 5, "Trust Region Length Scales:",
+            ttk.Entry(self.tab_advanced, textvariable=self.trust_region_length_scales),
+        )
+        self._add_row(
+            self.tab_advanced, 6, "Trust Region Minimum Fraction:",
+            ttk.Entry(self.tab_advanced, textvariable=self.trust_region_min_fraction),
+        )
+        ttk.Checkbutton(
+            self.tab_advanced, text="Report Optimum Uncertainty",
+            variable=self.report_uncertainty,
+        ).grid(row=7, column=0, columnspan=2, sticky="w")
+        self._add_row(
+            self.tab_advanced, 8, "Uncertainty Loss Fraction:",
+            ttk.Entry(self.tab_advanced, textvariable=self.uncertainty_loss_fraction),
+        )
+        ttk.Checkbutton(
+            self.tab_advanced, text="Report Conservative Bound",
+            variable=self.report_conservative_bound,
+        ).grid(row=9, column=0, columnspan=2, sticky="w")
 
     def _browse_plot_path(self) -> None:
         path = filedialog.asksaveasfilename(defaultextension=".png", filetypes=[("PNG Image", "*.png")])
         if path:
             self.plot_image_path.set(path)
 
-    def _browse_plot_video_path(self) -> None:
+    def _browse_video_path(self) -> None:
         path = filedialog.asksaveasfilename(
-            title="Save Live Plot Video",
-            defaultextension=".mp4",
-            filetypes=[("MP4 Video", "*.mp4")],
+            defaultextension=".mp4", filetypes=[("MP4 Video", "*.mp4")]
         )
         if path:
             self.plot_video_path.set(path)
@@ -585,9 +676,13 @@ class SteeringConfigGUI(tk.Tk):
         aperture_raw = self.aperture_half_width.get().strip()
         aperture_half_width = float(aperture_raw) if aperture_raw else None
 
-        plot_path = self.plot_image_path.get().strip() or None
-        plot_axes_raw = self.plot_axes.get().strip()
-        plot_axes = tuple(ast.literal_eval(plot_axes_raw)) if plot_axes_raw else None
+            plot_path = self.plot_image_path.get().strip() or None
+            video_path = self.plot_video_path.get().strip() or None
+            plot_axes_raw = self.plot_axes.get().strip()
+            plot_axes = tuple(ast.literal_eval(plot_axes_raw)) if plot_axes_raw else None
+            steering_offsets = ast.literal_eval(self.steering_offsets.get())
+            if not isinstance(steering_offsets, dict):
+                raise ValueError("Steering initial design offsets must be a dictionary.")
 
         metric_cfg = MetricConfig(
             time_window_ns=(self.metric_t_min.get(), self.metric_t_max.get()),
@@ -597,64 +692,71 @@ class SteeringConfigGUI(tk.Tk):
             min_bin_counts=self.min_bin_counts.get(),
         )
 
-        synthetic_cfg = SyntheticConfig(
-            center=list(ast.literal_eval(self.center_str.get())),
-            min_beam_sigma_mm=self.min_beam_sigma.get(),
-            sample_half_width_mm=self.sample_half_width.get(),
-            aperture_half_width_mm=aperture_half_width,
-            steering_mm_per_unit=self.steering_mm_per_unit.get(),
-            quad_defocus_rate=self.quad_defocus_rate.get(),
-            kt_delta_us_inv=self.kt_delta.get(),
-            initial_asymmetry=self.initial_asymmetry.get(),
-        )
+            synthetic_cfg = SyntheticConfig(
+                center=list(ast.literal_eval(self.center_str.get())),
+                min_beam_sigma_mm=self.min_beam_sigma.get(),
+                sample_half_width_mm=self.sample_half_width.get(),
+                aperture_half_width_mm=aperture_half_width,
+                steering_mm_per_unit=self.steering_mm_per_unit.get(),
+                quad_defocus_rate=self.quad_defocus_rate.get(),
+                kt_delta_us_inv=self.kt_delta.get(),
+                initial_asymmetry=self.initial_asymmetry.get(),
+                muon_lifetime_us=self.muon_lifetime.get(),
+                counts_per_good_frame=self.counts_per_good_frame.get(),
+                good_frames_per_second=self.good_frames_per_second.get(),
+                bin_width_ns=self.bin_width_ns.get(),
+                max_time_us=self.max_time_us.get(),
+            )
 
-        live_plot_cfg = LivePlotConfig(
-            plot_live=self.plot_live.get(),
-            axes=plot_axes,
-            grid_size=self.plot_grid_size.get(),
-            minimum_points=self.plot_min_points.get(),
-            asymmetry_rebin=self.plot_asym_rebin.get(),
-            asymmetry_time_window_ns=(self.plot_t_min.get(), self.plot_t_max.get()),
-            image_path=plot_path,
-            video_path=self.plot_video_path.get().strip() or None,
-        )
+            live_plot_cfg = LivePlotConfig(
+                plot_live=self.plot_live.get(),
+                axes=plot_axes,
+                grid_size=self.plot_grid_size.get(),
+                minimum_points=self.plot_min_points.get(),
+                asymmetry_rebin=self.plot_asym_rebin.get(),
+                asymmetry_time_window_ns=(self.plot_t_min.get(), self.plot_t_max.get()),
+                image_path=plot_path,
+                video_path=video_path,
+            )
 
-        cfg = SteeringConfig(
-            use_synthetic_data=self.use_synthetic_data.get(),
-            use_synthetic_motors=self.use_synthetic_motors.get(),
-            max_periods=self.max_periods.get(),
-            period_per_point=self.period_per_point.get(),
-            benchmark_acq=self.benchmark_acq.get(),
-            instrument=self.instrument.get(),
-            pv_df=self._get_pv_df(),
-            optimisation_stages=self._get_optimisation_stages(),
-            move_timeout_seconds=self.move_timeout.get(),
-            initial_edge_margin_fraction=self.initial_edge_margin.get(),
-            duration=duration,
-            max_measurements=self.max_measurements.get(),
-            initial_repeats=self.initial_repeats.get(),
-            verbose=self.verbose.get(),
-            minimum_estimate_points=self.min_estimate_points.get(),
-            final_position=FINAL_POSITION_LABELS[self.final_position.get()],
-            random_seed=self.random_seed.get(),
-            metric=metric_cfg,
-            synthetic=synthetic_cfg,
-            live_plot=live_plot_cfg,
-        )
-        cfg.validate()
-        return cfg
+            # 4. Assemble top-level SteeringConfig
+            cfg = SteeringConfig(
+                use_synthetic_data=self.use_synthetic_data.get(),
+                use_synthetic_motors=self.use_synthetic_motors.get(),
+                max_periods=self.max_periods.get(),
+                period_per_point=self.period_per_point.get(),
+                benchmark_acq=self.benchmark_acq.get(),
+                instrument=self.instrument.get(),
+                pv_df=self._get_pv_df(),
+                accuracy_mode=None if self.accuracy_mode.get() == "none" else self.accuracy_mode.get(),
+                accuracy_baseline=self.accuracy_baseline.get(),
+                optimisation_stages=self._get_optimisation_stages(),
+                move_timeout_seconds=self.move_timeout.get(),
+                initial_edge_margin_fraction=self.initial_edge_margin.get(),
+                steering_initial_design_offsets=steering_offsets,
+                duration=duration,
+                max_measurements=self.max_measurements.get(),
+                initial_repeats=self.initial_repeats.get(),
+                verbose=self.verbose.get(),
+                minimum_estimate_points=self.min_estimate_points.get(),
+                final_position=self.final_position.get(),
+                random_seed=self.random_seed.get(),
+                warm_start_gp=self.warm_start_gp.get(),
+                warm_start_bounds_factor=self.warm_start_bounds_factor.get(),
+                trust_region=self.trust_region.get(),
+                trust_region_length_scales=self.trust_region_length_scales.get(),
+                trust_region_min_fraction=self.trust_region_min_fraction.get(),
+                report_uncertainty=self.report_uncertainty.get(),
+                uncertainty_loss_fraction=self.uncertainty_loss_fraction.get(),
+                report_conservative_bound=self.report_conservative_bound.get(),
+                metric=metric_cfg,
+                synthetic=synthetic_cfg,
+                live_plot=live_plot_cfg,
+            )
 
-    def _on_export_settings(self) -> None:
-        path = filedialog.asksaveasfilename(
-            title="Export Steering Settings",
-            defaultextension=".json",
-            filetypes=[("JSON files", "*.json")],
-        )
-        if not path:
-            return
-        try:
-            config = self._build_config_from_ui()
-            write_config_json(config, path)
+            # 5. Validate while the GUI is still open so the user can fix mistakes
+            cfg.validate()
+
         except Exception as exc:
             messagebox.showerror("Settings Export Failed", str(exc), parent=self)
             return

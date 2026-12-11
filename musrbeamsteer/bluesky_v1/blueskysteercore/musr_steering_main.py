@@ -16,8 +16,11 @@ from .acquisition import make_live_ibex_dae_acquire, make_synthetic_acquire
 from .benchmarking import BenchmarkRecorder
 from .bluesky_integration import minimize_plan
 from .gp_kg_minimizer import (
+    GPFitWarning,
     GPPrior,
+    format_optimum_uncertainty,
     gaussian_initial_coordinates,
+    optimum_uncertainty,
     trust_region_bounds,
 )
 from .isis_dae import AcquisitionDuration, make_live_dae
@@ -208,6 +211,16 @@ class SteeringConfig:
     trust_region: bool = False
     trust_region_length_scales: float = 3.0
     trust_region_min_fraction: float = 0.15
+
+    # After each stage, report the statistical uncertainty of the optimum
+    # position on each motor axis (see optimum_uncertainty). loss_fraction sets
+    # the "x%-loss window": the range over which the metric stays within that
+    # fraction of its best (above accuracy_baseline).
+    report_uncertainty: bool = True
+    uncertainty_loss_fraction: float = 0.01
+    # Also show the (very conservative) GP-posterior 95% interval; it can span
+    # most of the search range when there are few measurements.
+    report_conservative_bound: bool = False
 
     metric: MetricConfig = field(default_factory=MetricConfig)
     synthetic: SyntheticConfig = field(default_factory=SyntheticConfig)
@@ -833,8 +846,9 @@ def make_plan(config: SteeringConfig | None = None):
         learned_length_scales: dict[str, float] = {}
         learned_signal_variance: dict[str, float] = {}
         window_trusted: set[str] = set()
+        uncertainty_reports: list[str] = []
 
-        use_fraction = cfg.accuracy_mode == "fraction"
+        
         try:
             for (
                 stage_number, selector, noise_multiplier, initial_shape,
@@ -953,8 +967,8 @@ def make_plan(config: SteeringConfig | None = None):
                         gp_prior=stage_prior,
                         acquire=acquire_group,
                         extract_metrics=metric,
-                        accuracy_noise_multiplier=None if use_fraction else noise_multiplier,
-                        accuracy_fraction=noise_multiplier if use_fraction else None,
+                        accuracy_noise_multiplier=None if cfg.accuracy_mode == "fraction" else noise_multiplier,
+                        accuracy_fraction=noise_multiplier if cfg.accuracy_mode == "fraction" else None,
                         accuracy_baseline=cfg.accuracy_baseline,
                         initial_coordinates=initial_points,
                         initial_repeats=cfg.initial_repeats,
@@ -993,6 +1007,40 @@ def make_plan(config: SteeringConfig | None = None):
                         )
                 for index, motor in enumerate(motors):
                     full_position[index] = float((yield from bps.rd(motor)))
+                if cfg.report_uncertainty:
+                    try:
+                        common = dict(
+                            gp_prior=stage_prior,
+                            loss_fraction=cfg.uncertainty_loss_fraction,
+                            baseline=cfg.accuracy_baseline,
+                            random_state=cfg.random_seed + stage_number,
+                        )
+                        names = [rows[index].name for index in indices]
+                        report = format_optimum_uncertainty(
+                            names,
+                            optimum_uncertainty(
+                                result.observations, stage_bounds,
+                                method="bootstrap", **common,
+                            ),
+                            conservative=(
+                                optimum_uncertainty(
+                                    result.observations, stage_bounds,
+                                    method="posterior", **common,
+                                )
+                                if cfg.report_conservative_bound else None
+                            ),
+                            final_position=full_position[indices],
+                            resolution=[10.0 ** -int(p) for p in precisions],
+                        )
+                        uncertainty_reports.append(
+                            f"Stage {stage_number} ({selector}):\n{report}"
+                        )
+                        print(uncertainty_reports[-1])
+                    except (GPFitWarning, RuntimeError, ValueError) as exc:
+                        print(
+                            f"Stage {stage_number} ({selector}): position "
+                            f"uncertainty unavailable ({exc})"
+                        )
         finally:
             if dae is not None and cfg.period_per_point:
                 yield from bps.unstage(dae)
@@ -1000,6 +1048,9 @@ def make_plan(config: SteeringConfig | None = None):
         for row, value in zip(rows, full_position):
             print(f"  {row.name} ({row.setpoint_pv or 'synthetic'}): {value:.6g}")
         print("Total measurements:", total_measurements)
+        if uncertainty_reports:
+            print("Position uncertainties by stage:")
+            print("\n\n".join(uncertainty_reports))
         return full_position
 
     return plan()
