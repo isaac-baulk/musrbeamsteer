@@ -9,6 +9,7 @@ import pytest
 
 from ..blueskysteercore import gp_kg_minimizer as gp
 from ..blueskysteercore import bluesky_integration as integration
+from ..blueskysteercore import musr_steering_main as steering
 from .test_bluesky_integration import FakeMotor, fake_stubs, consume
 
 
@@ -135,6 +136,89 @@ def test_uncertainty_report_rounds_positions_to_pv_precision():
     assert "0.00" in report
     assert "[0.31, 0.32]" in report
     assert "0.12" in report
+
+
+def test_uncertainty_report_shows_plateau_as_range_without_sigma():
+    result = gp.OptimumUncertainty(
+        coordinate=np.array([0.5]),
+        std=np.array([0.2]),
+        covariance=np.array([[0.04]]),
+        ci68=np.array([[0.3, 0.7]]),
+        ci95=np.array([[0.1, 0.9]]),
+        loss_window=np.array([[0.3, 0.7]]),
+        loss_fraction=0.01,
+        edge_fraction=0.0,
+        n_samples=100,
+    )
+
+    report = gp.format_optimum_uncertainty(
+        ["motor"],
+        result,
+        range_dimensions=[True],
+        precisions=[2],
+    )
+    row = report.splitlines()[1]
+
+    assert "[0.30, 0.70]" in row
+    assert "range" in row
+    assert "0.20" not in row
+
+
+def test_plateau_aware_position_uses_window_centre_for_flat_dimension():
+    uncertainty = gp.OptimumUncertainty(
+        coordinate=np.array([0.0]),
+        std=np.array([0.2]),
+        covariance=np.array([[0.04]]),
+        ci68=np.array([[-0.2, 0.2]]),
+        ci95=np.array([[-0.4, 0.4]]),
+        loss_window=np.array([[-0.6, 0.8]]),
+        loss_fraction=0.01,
+        edge_fraction=0.0,
+        n_samples=100,
+    )
+
+    position, range_dimensions = steering._plateau_aware_position(
+        [-0.5], [(-1.0, 1.0)], [2], uncertainty, enabled=True
+    )
+
+    assert position[0] == pytest.approx(0.1)
+    assert range_dimensions.tolist() == [True]
+
+
+def test_final_position_is_moved_inside_search_bounds_even_when_disabled():
+    position, range_dimensions = steering._plateau_aware_position(
+        [1.0], [(-1.0, 1.0)], [2], None, enabled=False
+    )
+
+    assert position[0] == pytest.approx(0.99)
+    assert -1.0 < position[0] < 1.0
+    assert range_dimensions.tolist() == [False]
+
+
+def test_edge_limited_dimension_uses_window_centre_only_when_enabled():
+    uncertainty = gp.OptimumUncertainty(
+        coordinate=np.array([1.0]),
+        std=np.array([0.3]),
+        covariance=np.array([[0.09]]),
+        ci68=np.array([[0.7, 1.0]]),
+        ci95=np.array([[0.4, 1.0]]),
+        loss_window=np.array([[0.8, 1.0]]),
+        loss_fraction=0.01,
+        edge_fraction=0.11,
+        n_samples=100,
+    )
+
+    centred, ranges = steering._plateau_aware_position(
+        [0.4], [(-1.0, 1.0)], [2], uncertainty, enabled=True
+    )
+    unchanged, ranges_when_disabled = steering._plateau_aware_position(
+        [0.4], [(-1.0, 1.0)], [2], uncertainty, enabled=False
+    )
+
+    assert centred[0] == pytest.approx(0.9)
+    assert unchanged[0] == pytest.approx(0.4)
+    assert ranges.tolist() == [True]
+    assert ranges_when_disabled.tolist() == [True]
 
 
 def test_final_gp_minimum_is_reported_and_can_be_selected_as_destination(
@@ -393,3 +477,40 @@ def test_verbose_levels_are_validated_before_move(monkeypatch):
                               objective_records, verbose=bad)
     assert gp._validate_verbose(False) == 0
     assert gp._validate_verbose(True) == 2
+
+
+def test_stage_gp_fit_report_includes_length_scales_sigma_and_snr():
+    result = gp.SearchResult(
+        coordinate=np.array([0.25, -0.5]),
+        value=1.0,
+        estimated_noise_std=0.5,
+        n_measurements=10,
+        converged=True,
+        observations=[],
+        kg=0.1,
+        gp_prior=gp.GPPrior(
+            length_scales=np.array([1.25, np.nan]),
+            signal_variance=4.0,
+        ),
+    )
+
+    line, data = steering._stage_gp_fit_report(
+        0,
+        "steering",
+        ["musr_steering_1", "musr_steering_2"],
+        result,
+    )
+
+    assert "Stage 1 (steering) fitted GP" in line
+    assert "musr_steering_1=1.25" in line
+    assert "musr_steering_2=n/a" in line
+    assert "sigma=2" in line
+    assert "noise_sigma=0.5" in line
+    assert "SNR=4" in line
+    assert data["length_scales"] == {
+        "musr_steering_1": 1.25,
+        "musr_steering_2": None,
+    }
+    assert data["sigma"] == 2.0
+    assert data["noise_sigma"] == 0.5
+    assert data["snr"] == 4.0

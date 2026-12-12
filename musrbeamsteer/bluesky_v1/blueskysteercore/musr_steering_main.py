@@ -19,6 +19,8 @@ from .bluesky_integration import minimize_plan
 from .gp_kg_minimizer import (
     GPFitWarning,
     GPPrior,
+    OptimumUncertainty,
+    SearchResult,
     _format_value,
     _validate_minimum_measurement_counts,
     format_optimum_uncertainty,
@@ -44,6 +46,8 @@ from .synthetic import (
 
 InitialCoordinateShape = Literal["grid", "cross", "gaussian", "sobol", "even"]
 FinalPosition = Literal["best_measured", "model"]
+PLATEAU_WINDOW_SPAN_FRACTION = 0.1
+PLATEAU_EDGE_FRACTION_THRESHOLD = 0.1
 INITIAL_COORDINATE_SHAPES: tuple[InitialCoordinateShape, ...] = (
     "grid",
     "cross",
@@ -64,8 +68,8 @@ def default_pv_df() -> pd.DataFrame:
         data=[
             ["musr_steering_1", "steering", [1, 3], "IN:MUSR:KEPCO_04:CURRENT:SP", "IN:MUSR:KEPCO_04:CURRENT", 0.01, 0.0, 0.0, (-0.5, 0.5), 1.0, 0.01, 3, "asym_diff_count_rate"],
             ["musr_steering_2", "steering", [1, 3], "IN:MUSR:KEPCO_05:CURRENT:SP", "IN:MUSR:KEPCO_05:CURRENT", 0.01, 0.0, 0.0, (-1.5, 1.5), 1.0, 0.01, 3, "asym_diff_count_rate"],
-            ["musr_focusing_1", "focusing", [2], "IN:MUONFE:GENESYS_03:1:CURR:SP", "IN:MUONFE:GENESYS_03:1:CURR", 0.01, 43.5, 43.5, (36.96, 50.02), 1.0, 0.01, 3, "pca"],
-            ["musr_focusing_2", "focusing", [2], "IN:MUONFE:GENESYS_03:2:CURR:SP", "IN:MUONFE:GENESYS_03:2:CURR", 0.01, 61.5, 61.5, (52.28, 70.72), 1.0, 0.01, 3, "pca"],
+            ["musr_focusing_1", "focusing", [2], "IN:MUONFE:GENESYS_03:1:CURR:SP", "IN:MUONFE:GENESYS_03:1:CURR", 0.01, 43.5, 43.5, (36.96, 50.02), 1.0, 0.01, 3, "asym_diff_count_rate"],
+            ["musr_focusing_2", "focusing", [2], "IN:MUONFE:GENESYS_03:2:CURR:SP", "IN:MUONFE:GENESYS_03:2:CURR", 0.01, 61.5, 61.5, (52.28, 70.72), 1.0, 0.01, 3, "asym_diff_count_rate"],
             ["musr_slits", "collimation", [3], "IN:MUSR:MUONJAWS_01:POSN:SP", "IN:MUSR:MUONJAWS_01:POSN", 0.01, 12.0, 6.0, (2.0, 12.0), 1.0, 0.1, 3, "asym_diff_count_rate"],
         ],
     )
@@ -171,7 +175,7 @@ class SteeringConfig:
     """
 
     optimisation_stages: tuple[OptimisationStage, ...] = (
-        ("steering", 0.01, "sobol"),      # coarse first pass
+        ("steering", 0.01, "sobol"),
         ("focusing", 0.01, "sobol"),
         ("collimation", 0.01, "even"),
         ("steering", 0.005, "sobol"),     # final fine steering
@@ -202,6 +206,8 @@ class SteeringConfig:
     verbose: int = 2
     minimum_estimate_points: int = 1024
     final_position: FinalPosition = "best_measured"
+    # Centre broad loss windows or edge-limited ranges when choosing the final position.
+    plateau_aware_final_position: bool = True
     random_seed: int = 20261023
 
     # Optional reuse of learned information when a motor is optimised again.
@@ -213,7 +219,7 @@ class SteeringConfig:
     # trust_region: shrink the search window of a revisited motor to
     #   +/- trust_region_length_scales fitted length-scales around its current
     #   position (never below trust_region_min_fraction of the safe range).
-    warm_start_gp: bool = False
+    warm_start_gp: bool = True
     warm_start_bounds_factor: float = 4.0
     trust_region: bool = False
     trust_region_length_scales: float = 3.0
@@ -483,6 +489,136 @@ def _stage_indices_for_selector(
     if group_indices:
         return group_indices
     return [index for index, pv_type in enumerate(types) if pv_type == selector]
+
+
+def _stage_gp_fit_report(
+    stage_number: int,
+    selector: str | int,
+    names: Sequence[str],
+    result: SearchResult,
+) -> tuple[str, dict[str, object]]:
+    """Format fitted GP values for console and benchmark log output."""
+    noise_sigma = float(result.estimated_noise_std)
+    length_scales: dict[str, float | None] = {}
+    sigma: float | None = None
+    snr: float | None = None
+
+    if result.gp_prior is not None:
+        for name, value in zip(names, result.gp_prior.length_scales):
+            value_float = float(value)
+            length_scales[name] = value_float if np.isfinite(value_float) else None
+        if result.gp_prior.signal_variance is not None:
+            candidate_sigma = float(np.sqrt(result.gp_prior.signal_variance))
+            if np.isfinite(candidate_sigma) and candidate_sigma >= 0:
+                sigma = candidate_sigma
+                if np.isfinite(noise_sigma) and noise_sigma > 0:
+                    candidate_snr = sigma / noise_sigma
+                    if np.isfinite(candidate_snr):
+                        snr = candidate_snr
+
+    ls_text = ", ".join(
+        f"{name}={value:.6g}" if value is not None else f"{name}=n/a"
+        for name, value in length_scales.items()
+    ) or "n/a"
+    sigma_text = f"{sigma:.6g}" if sigma is not None else "n/a"
+    snr_text = f"{snr:.6g}" if snr is not None else "n/a"
+    noise_text = (
+        f"{noise_sigma:.6g}"
+        if np.isfinite(noise_sigma)
+        else "n/a"
+    )
+    line = (
+        f"Stage {stage_number + 1} ({selector}) fitted GP: "
+        f"length_scales={ls_text}; sigma={sigma_text}; "
+        f"noise_sigma={noise_text}; SNR={snr_text}"
+    )
+    data: dict[str, object] = {
+        "stage": stage_number + 1,
+        "selector": selector,
+        "length_scales": length_scales,
+        "sigma": sigma,
+        "noise_sigma": noise_sigma if np.isfinite(noise_sigma) else None,
+        "snr": snr,
+        "converged": result.converged,
+        "model_fit_ok": result.model_fit_ok,
+    }
+    return line, data
+
+
+def _plateau_aware_position(
+    position: Sequence[float],
+    bounds: Sequence[Sequence[float]],
+    precisions: Sequence[int],
+    uncertainty: OptimumUncertainty | None,
+    *,
+    enabled: bool,
+) -> tuple[np.ndarray, np.ndarray]:
+    """Choose plateau centres and ensure positions are strictly inside bounds."""
+    selected = np.asarray(position, dtype=float).copy()
+    bounds_array = np.asarray(bounds, dtype=float)
+    digits = np.asarray(precisions, dtype=int)
+    if (
+        selected.shape != (len(bounds_array),)
+        or bounds_array.ndim != 2
+        or bounds_array.shape[1] != 2
+        or digits.shape != selected.shape
+    ):
+        raise ValueError("Position, bounds, and precisions must have matching dimensions")
+
+    range_dimensions = np.zeros(len(selected), dtype=bool)
+    if uncertainty is not None:
+        spans = bounds_array[:, 1] - bounds_array[:, 0]
+        windows = np.asarray(uncertainty.loss_window, dtype=float)
+        intervals = np.asarray(uncertainty.ci95, dtype=float)
+        if windows.shape != bounds_array.shape or intervals.shape != bounds_array.shape:
+            raise ValueError("Uncertainty dimensions must match search bounds")
+        window_widths = windows[:, 1] - windows[:, 0]
+        broad_window = window_widths > PLATEAU_WINDOW_SPAN_FRACTION * spans
+        window_at_bound = (
+            (windows[:, 0] <= bounds_array[:, 0] + 1e-9 * spans)
+            | (windows[:, 1] >= bounds_array[:, 1] - 1e-9 * spans)
+        )
+        interval_at_bound = (
+            (intervals[:, 0] <= bounds_array[:, 0] + 1e-9 * spans)
+            | (intervals[:, 1] >= bounds_array[:, 1] - 1e-9 * spans)
+        )
+        edge_limited = (
+            uncertainty.edge_fraction > PLATEAU_EDGE_FRACTION_THRESHOLD
+        )
+        range_dimensions = broad_window | (
+            edge_limited & (window_at_bound | interval_at_bound)
+        )
+        if enabled:
+            selected[range_dimensions] = windows[range_dimensions].mean(axis=1)
+
+    for axis, (lower, upper) in enumerate(bounds_array):
+        centered = enabled and range_dimensions[axis]
+        precision = int(digits[axis])
+        if centered and precision >= 0:
+            selected[axis] = np.round(selected[axis], precision)
+        if lower < selected[axis] < upper:
+            continue
+        if precision >= 0:
+            scale = 10.0 ** precision
+            lower_tick = np.floor(lower * scale + 1e-10) + 1
+            upper_tick = np.ceil(upper * scale - 1e-10) - 1
+            if lower_tick > upper_tick:
+                raise ValueError(
+                    f"No representable interior position for search bounds "
+                    f"[{lower}, {upper}] at precision {precision}"
+                )
+            selected[axis] = np.clip(
+                np.round(selected[axis] * scale),
+                lower_tick,
+                upper_tick,
+            ) / scale
+        else:
+            selected[axis] = np.clip(
+                selected[axis],
+                np.nextafter(lower, upper),
+                np.nextafter(upper, lower),
+            )
+    return selected, range_dimensions
 
 
 def _cross_initial_coordinates(
@@ -1139,6 +1275,15 @@ def make_plan(config: SteeringConfig | None = None):
                         metric.deactivate()
                 total_measurements += result.n_measurements
                 optimised_indices.update(indices)
+                stage_gp_line, stage_gp_data = _stage_gp_fit_report(
+                    stage_number,
+                    selector,
+                    [rows[index].name for index in indices],
+                    result,
+                )
+                print(stage_gp_line)
+                if recorder is not None:
+                    recorder.log("stage_gp_fit", **stage_gp_data)
                 if result.gp_prior is not None and (
                     cfg.warm_start_gp or cfg.trust_region
                 ):
@@ -1156,7 +1301,10 @@ def make_plan(config: SteeringConfig | None = None):
                         )
                 for index, motor in enumerate(motors):
                     full_position[index] = float((yield from bps.rd(motor)))
-                if cfg.report_uncertainty:
+                names = [rows[index].name for index in indices]
+                uncertainty = None
+                conservative = None
+                if cfg.report_uncertainty or cfg.plateau_aware_final_position:
                     try:
                         common = dict(
                             gp_prior=stage_prior,
@@ -1164,21 +1312,68 @@ def make_plan(config: SteeringConfig | None = None):
                             baseline=cfg.accuracy_baseline,
                             random_state=cfg.random_seed + stage_number,
                         )
+                        uncertainty = optimum_uncertainty(
+                            result.observations, stage_bounds,
+                            method="bootstrap", **common,
+                        )
+                    except (GPFitWarning, RuntimeError, ValueError) as exc:
+                        print(
+                            f"Stage {stage_number + 1} ({selector}): "
+                            f"position uncertainty unavailable ({exc})"
+                        )
+                    if (
+                        uncertainty is not None
+                        and cfg.report_uncertainty
+                        and cfg.report_conservative_bound
+                    ):
+                        try:
+                            conservative = optimum_uncertainty(
+                                result.observations, stage_bounds,
+                                method="posterior", **common,
+                            )
+                        except (GPFitWarning, RuntimeError, ValueError) as exc:
+                            print(
+                                f"Stage {stage_number + 1} ({selector}): "
+                                f"conservative position uncertainty unavailable "
+                                f"({exc})"
+                            )
+                final_stage_position, range_dimensions = _plateau_aware_position(
+                    full_position[indices],
+                    stage_bounds,
+                    precisions,
+                    uncertainty,
+                    enabled=cfg.plateau_aware_final_position,
+                )
+                if not np.array_equal(final_stage_position, full_position[indices]):
+                    if (
+                        cfg.plateau_aware_final_position
+                        and np.any(range_dimensions)
+                    ):
+                        plateau_names = [
+                            name for name, is_range in zip(names, range_dimensions)
+                            if is_range
+                        ]
+                        print(
+                            f"Stage {stage_number + 1} ({selector}): using the "
+                            f"centre of the {100 * uncertainty.loss_fraction:g}%-loss "
+                            f"window for {', '.join(plateau_names)}"
+                        )
+                    yield from bps.mv(*[
+                        item
+                        for index, value in zip(indices, final_stage_position)
+                        for item in (motors[index], float(value))
+                    ])
+                    for index in indices:
+                        full_position[index] = float((yield from bps.rd(motors[index])))
+                if cfg.report_uncertainty and uncertainty is not None:
+                    try:
                         names = [rows[index].name for index in indices]
                         report = format_optimum_uncertainty(
                             names,
-                            optimum_uncertainty(
-                                result.observations, stage_bounds,
-                                method="bootstrap", **common,
-                            ),
-                            conservative=(
-                                optimum_uncertainty(
-                                    result.observations, stage_bounds,
-                                    method="posterior", **common,
-                                )
-                                if cfg.report_conservative_bound else None
-                            ),
+                            uncertainty,
+                            conservative=conservative,
                             final_position=full_position[indices],
+                            range_dimensions=range_dimensions,
                             resolution=[10.0 ** -int(p) for p in precisions],
                             precisions=precisions,
                         )
@@ -1186,10 +1381,10 @@ def make_plan(config: SteeringConfig | None = None):
                             f"Stage {stage_number} ({selector}):\n{report}"
                         )
                         print(uncertainty_reports[-1])
-                    except (GPFitWarning, RuntimeError, ValueError) as exc:
+                    except (RuntimeError, ValueError) as exc:
                         print(
-                            f"Stage {stage_number} ({selector}): position "
-                            f"uncertainty unavailable ({exc})"
+                            f"Stage {stage_number + 1} ({selector}): position "
+                            f"uncertainty report unavailable ({exc})"
                         )
         finally:
             if dae is not None and cfg.period_per_point:

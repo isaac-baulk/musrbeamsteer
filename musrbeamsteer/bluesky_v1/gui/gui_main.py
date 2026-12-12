@@ -130,6 +130,9 @@ class SteeringConfigGUI(tk.Tk):
             value=defaults.trust_region_min_fraction
         )
         self.report_uncertainty = tk.BooleanVar(value=defaults.report_uncertainty)
+        self.plateau_aware_final_position = tk.BooleanVar(
+            value=defaults.plateau_aware_final_position
+        )
         self.uncertainty_loss_fraction = tk.DoubleVar(
             value=defaults.uncertainty_loss_fraction
         )
@@ -632,6 +635,11 @@ class SteeringConfigGUI(tk.Tk):
             self.tab_advanced, text="Report Conservative Bound",
             variable=self.report_conservative_bound,
         ).grid(row=8, column=0, columnspan=2, sticky="w")
+        ttk.Checkbutton(
+            self.tab_advanced,
+            text="Use Plateau-Aware Final Position",
+            variable=self.plateau_aware_final_position,
+        ).grid(row=9, column=0, columnspan=2, sticky="w")
 
     def _browse_plot_path(self) -> None:
         path = filedialog.asksaveasfilename(defaultextension=".png", filetypes=[("PNG Image", "*.png")])
@@ -767,6 +775,7 @@ class SteeringConfigGUI(tk.Tk):
             trust_region_length_scales=self.trust_region_length_scales.get(),
             trust_region_min_fraction=self.trust_region_min_fraction.get(),
             report_uncertainty=self.report_uncertainty.get(),
+            plateau_aware_final_position=self.plateau_aware_final_position.get(),
             uncertainty_loss_fraction=self.uncertainty_loss_fraction.get(),
             report_conservative_bound=self.report_conservative_bound.get(),
             metric=metric_cfg,

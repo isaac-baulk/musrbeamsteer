@@ -1204,6 +1204,7 @@ def format_optimum_uncertainty(
     *,
     conservative: Optional[OptimumUncertainty] = None,
     final_position: Optional[Sequence[float]] = None,
+    range_dimensions: Optional[Sequence[bool]] = None,
     resolution: Optional[Sequence[float]] = None,
     precisions: Optional[Sequence[int]] = None,
 ) -> str:
@@ -1219,19 +1220,37 @@ def format_optimum_uncertainty(
     if final_position is not None:
         header += f"{'motor left at':>15}"
     digits = _validate_precisions(precisions, len(names))
+    ranges = np.zeros(len(names), dtype=bool)
+    if range_dimensions is not None:
+        ranges = np.asarray(range_dimensions, dtype=bool)
+        if ranges.shape != (len(names),):
+            raise ValueError("range_dimensions must have one value per name")
     lines = [header]
     for i, name in enumerate(names):
         precision = int(digits[i])
-        position = (
-            f"{result.coordinate[i]:.5g}"
-            if precision < 0
-            else _format_value(result.coordinate[i], precision)
-        )
-        uncertainty = (
-            f"{result.std[i]:.3g}"
-            if precision < 0
-            else _format_value(result.std[i], precision)
-        )
+        if ranges[i]:
+            lower_value, upper_value = result.loss_window[i]
+            lower = (
+                f"{lower_value:.5g}" if precision < 0
+                else _format_value(lower_value, precision)
+            )
+            upper = (
+                f"{upper_value:.5g}" if precision < 0
+                else _format_value(upper_value, precision)
+            )
+            position = f"[{lower}, {upper}]"
+            uncertainty = "range"
+        else:
+            position = (
+                f"{result.coordinate[i]:.5g}"
+                if precision < 0
+                else _format_value(result.coordinate[i], precision)
+            )
+            uncertainty = (
+                f"{result.std[i]:.3g}"
+                if precision < 0
+                else _format_value(result.std[i], precision)
+            )
         row = (
             f"{name:<22}"
             f"{position:>14}"
