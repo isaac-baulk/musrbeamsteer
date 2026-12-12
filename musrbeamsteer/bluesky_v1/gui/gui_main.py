@@ -28,7 +28,10 @@ from musrbeamsteer.bluesky_v1.blueskysteercore.musr_steering_main import (
     default_pv_df,
     make_plan,
 )
-from musrbeamsteer.bluesky_v1.gui.config_export import write_config_json
+from musrbeamsteer.bluesky_v1.gui.config_export import (
+    read_config_json,
+    write_config_json,
+)
 from musrbeamsteer.bluesky_v1.gui.video_export import write_mp4
 
 from bluesky import RunEngine
@@ -205,6 +208,9 @@ class SteeringConfigGUI(tk.Tk):
         # Bottom action bar
         btn_bar = ttk.Frame(self, padding=(10, 0, 10, 10))
         btn_bar.pack(fill="x")
+        ttk.Button(
+            btn_bar, text="Import Settings...", command=self._on_import_settings
+        ).pack(side="left", padx=(0, 5))
         ttk.Button(
             btn_bar, text="Export Settings...", command=self._on_export_settings
         ).pack(side="left")
@@ -786,6 +792,128 @@ class SteeringConfigGUI(tk.Tk):
         # 5. Validate while the GUI is still open so the user can fix mistakes
         cfg.validate()
         return cfg
+
+    def _load_config_into_ui(self, config: SteeringConfig) -> None:
+        final_position_label = next(
+            label
+            for label, position in FINAL_POSITION_LABELS.items()
+            if position == config.final_position
+        )
+        values = {
+            "use_synthetic_data": config.use_synthetic_data,
+            "use_synthetic_motors": config.use_synthetic_motors,
+            "instrument": config.instrument,
+            "period_per_point": config.period_per_point,
+            "max_periods": config.max_periods,
+            "benchmark_acq": config.benchmark_acq,
+            "duration_mode": config.duration.unit.value,
+            "duration_value": config.duration.value,
+            "accuracy_mode": config.accuracy_mode or "none",
+            "accuracy_baseline": config.accuracy_baseline,
+            "move_timeout": config.move_timeout_seconds,
+            "initial_edge_margin": config.initial_edge_margin_fraction,
+            "steering_offsets": repr(config.steering_initial_design_offsets),
+            "max_measurements": config.max_measurements,
+            "initial_repeats": config.initial_repeats,
+            "minimum_adaptive_points": config.minimum_adaptive_points,
+            "minimum_consecutive_stopping_measurements": (
+                config.minimum_consecutive_stopping_measurements
+            ),
+            "verbose": config.verbose,
+            "min_estimate_points": config.minimum_estimate_points,
+            "final_position": final_position_label,
+            "random_seed": config.random_seed,
+            "warm_start_gp": config.warm_start_gp,
+            "warm_start_bounds_factor": config.warm_start_bounds_factor,
+            "trust_region": config.trust_region,
+            "trust_region_length_scales": config.trust_region_length_scales,
+            "trust_region_min_fraction": config.trust_region_min_fraction,
+            "report_uncertainty": config.report_uncertainty,
+            "plateau_aware_final_position": config.plateau_aware_final_position,
+            "uncertainty_loss_fraction": config.uncertainty_loss_fraction,
+            "report_conservative_bound": config.report_conservative_bound,
+            "metric_t_min": config.metric.time_window_ns[0],
+            "metric_t_max": config.metric.time_window_ns[1],
+            "metric_rebin": config.metric.rebin,
+            "metric_alpha": config.metric.alpha,
+            "background_asym": config.metric.background_asymmetry,
+            "min_bin_counts": config.metric.min_bin_counts,
+            "center_str": repr(config.synthetic.center),
+            "min_beam_sigma": config.synthetic.min_beam_sigma_mm,
+            "sample_half_width": config.synthetic.sample_half_width_mm,
+            "aperture_half_width": (
+                "" if config.synthetic.aperture_half_width_mm is None
+                else str(config.synthetic.aperture_half_width_mm)
+            ),
+            "steering_mm_per_unit": config.synthetic.steering_mm_per_unit,
+            "quad_defocus_rate": config.synthetic.quad_defocus_rate,
+            "kt_delta": config.synthetic.kt_delta_us_inv,
+            "initial_asymmetry": config.synthetic.initial_asymmetry,
+            "muon_lifetime": config.synthetic.muon_lifetime_us,
+            "counts_per_good_frame": config.synthetic.counts_per_good_frame,
+            "good_frames_per_second": config.synthetic.good_frames_per_second,
+            "bin_width_ns": config.synthetic.bin_width_ns,
+            "max_time_us": config.synthetic.max_time_us,
+            "plot_live": config.live_plot.plot_live,
+            "plot_image_path": config.live_plot.image_path or "",
+            "plot_video_path": config.live_plot.video_path or "",
+            "plot_axes": (
+                "" if config.live_plot.axes is None
+                else repr(config.live_plot.axes)
+            ),
+            "plot_grid_size": config.live_plot.grid_size,
+            "plot_min_points": config.live_plot.minimum_points,
+            "plot_asym_rebin": config.live_plot.asymmetry_rebin,
+            "plot_t_min": config.live_plot.asymmetry_time_window_ns[0],
+            "plot_t_max": config.live_plot.asymmetry_time_window_ns[1],
+        }
+        for variable_name, value in values.items():
+            getattr(self, variable_name).set(value)
+
+        for item_id in self.pv_tree.get_children():
+            self.pv_tree.delete(item_id)
+        for _, row in config.pv_df.iterrows():
+            self.pv_tree.insert(
+                "",
+                "end",
+                values=[
+                    repr(row[column])
+                    if column in ("group", "safe_bounds")
+                    else row[column]
+                    for column in SteeringConfig.PV_COLUMNS
+                ],
+            )
+
+        for item_id in self.stages_tree.get_children():
+            self.stages_tree.delete(item_id)
+        for stage in config.optimisation_stages:
+            shape = stage[2] if len(stage) == 3 else "gaussian"
+            self.stages_tree.insert(
+                "", "end", values=(stage[0], stage[1], shape)
+            )
+        stage_items = self.stages_tree.get_children()
+        if stage_items:
+            self.stages_tree.selection_set(stage_items[0])
+            self._load_selected_stage()
+
+        self._refresh_all_conditions()
+
+    def _on_import_settings(self) -> None:
+        path = filedialog.askopenfilename(
+            title="Import Steering Settings",
+            filetypes=[("JSON files", "*.json")],
+        )
+        if not path:
+            return
+        try:
+            config = read_config_json(path)
+            self._load_config_into_ui(config)
+        except Exception as exc:
+            messagebox.showerror("Settings Import Failed", str(exc), parent=self)
+            return
+        messagebox.showinfo(
+            "Settings Imported", f"Loaded settings from:\n{path}", parent=self
+        )
 
     def _on_export_settings(self) -> None:
         path = filedialog.asksaveasfilename(

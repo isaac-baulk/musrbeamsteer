@@ -4,8 +4,11 @@ from __future__ import annotations
 from dataclasses import fields
 import json
 
+import pytest
+
+from ..blueskysteercore.isis_dae import AcquisitionDuration
 from ..blueskysteercore.musr_steering_main import SteeringConfig
-from ..gui.config_export import write_config_json
+from ..gui.config_export import _json_compatible, read_config_json, write_config_json
 
 
 def test_json_export_includes_all_config_fields_and_nested_values(tmp_path):
@@ -23,3 +26,27 @@ def test_json_export_includes_all_config_fields_and_nested_values(tmp_path):
     assert len(exported["pv_df"]) == len(config.pv_df)
     assert isinstance(exported["pv_df"][0]["safe_bounds"], list)
     assert exported["metric"]["time_window_ns"] == [0.0, 30000.0]
+
+
+def test_json_import_round_trips_exported_settings(tmp_path):
+    config = SteeringConfig()
+    config.duration = AcquisitionDuration.seconds(2.5)
+    config.metric.time_window_ns = (25.0, 12000.0)
+    config.live_plot.axes = (0, 2)
+    config.live_plot.asymmetry_time_window_ns = (10.0, 31000.0)
+    path = tmp_path / "settings.json"
+    write_config_json(config, str(path))
+
+    imported = read_config_json(str(path))
+
+    assert _json_compatible(imported) == json.loads(
+        path.read_text(encoding="utf-8")
+    )
+
+
+def test_json_import_rejects_unknown_settings(tmp_path):
+    path = tmp_path / "settings.json"
+    path.write_text('{"unknown_setting": true}', encoding="utf-8")
+
+    with pytest.raises(ValueError, match="Unknown settings fields"):
+        read_config_json(str(path))
