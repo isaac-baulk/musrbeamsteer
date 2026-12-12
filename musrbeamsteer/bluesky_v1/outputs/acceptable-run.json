@@ -113,6 +113,11 @@
   "accuracy_baseline": 0.0,
   "optimisation_stages": [
     [
+      "steering",
+      0.01,
+      "sobol"
+    ],
+    [
       "focusing",
       0.01,
       "sobol"
@@ -141,13 +146,13 @@
   "max_measurements": 50,
   "initial_repeats": 3,
   "minimum_adaptive_points": 0,
-  "minimum_consecutive_stopping_measurements": 2,
+  "minimum_consecutive_stopping_measurements": 0,
   "verbose": 2,
   "minimum_estimate_points": 1024,
   "final_position": "model",
-  "plateau_aware_final_position": true,
+  "plateau_aware_final_position": false,
   "random_seed": 20261023,
-  "warm_start_gp": true,
+  "warm_start_gp": false,
   "warm_start_bounds_factor": 4.0,
   "trust_region": false,
   "trust_region_length_scales": 3.0,

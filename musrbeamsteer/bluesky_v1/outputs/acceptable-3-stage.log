@@ -1,0 +1,137 @@
+Moving motors to configured initial positions...
+==============================Stage 1/3==============================
+NOW OPTIMISING focusing with noise multiplier 0.01
+Moving motors ['musr_focusing_1', 'musr_focusing_2']
+  1: x=[48.463, 54.683], estimated minimum pending (collecting initial design)
+  2: x=[40.676, 67.341], estimated minimum pending (collecting initial design)
+  3: x=[41.844, 60.639], estimated minimum pending (collecting initial design)
+  4: x=[44.367, 63.222], estimated minimum pending (collecting initial design)
+  5: x=[44.824, 58.506], estimated minimum pending (collecting initial design)
+  6: x=[42.285, 63.395], estimated minimum pending (collecting initial design)
+  7: x=[38.873, 57.160], estimated minimum pending (collecting initial design)
+  8: x=[46.593, 66.592], estimated minimum pending (collecting initial design)
+  9: x=[46.902, 60.415], estimated minimum pending (collecting initial design)
+ 10: x=[38.973, 61.602], estimated minimum pending (collecting initial design)
+ 11: x=[44.824, 58.506], estimated minimum pending (collecting initial design)
+     best measured minimum: x=[44.824, 58.506], metric=-1.3952407
+     GP estimated minimum: x=[40.252, 58.536], predicted_metric=-1.316662 (posterior mean, 1024 Sobol points + measurements)
+     next=[41.312, 58.858], strategy=KG, KG=0.0411698, noise_sigma=0.0752356
+     best measured minimum: x=[44.824, 58.506], metric=-1.3952407
+     GP estimated minimum: x=[39.211, 58.452], predicted_metric=-1.3244154 (posterior mean, 1024 Sobol points + measurements)
+     next=[44.971, 58.258], strategy=KG, KG=0.0367379, noise_sigma=0.0752356
+     best measured minimum: x=[44.824, 58.506], metric=-1.3952407
+     GP estimated minimum: x=[47.988, 58.511], predicted_metric=-1.3074745 (posterior mean, 1024 Sobol points + measurements)
+Required search accuracy reached (KG=0.011135 < accuracy=0.0139524).
+Final best measured point: x=[44.824, 58.506], metric=-1.3952407
+Final GP posterior-mean minimum: x=[38.074, 58.511], predicted_metric=-1.3074257
+Moving to GP posterior-mean minimum for confirmation: x=[38.074, 58.511]
+GP-minimum confirmation: metric=-0.23154182, best_measured_metric=-1.3952407, acceptance_limit=-1.2447695 (best measured + 2 x noise_sigma=0.0752356)
+GP minimum confirmation was worse than expected; returning to the best measured point.
+Stage 1 (focusing) fitted GP: length_scales=musr_focusing_1=n/a, musr_focusing_2=0.441667; sigma=0.412108; noise_sigma=0.0752356; SNR=5.47757
+Stage 0 (focusing):
+PV                     model optimum   1-sigma              1%-loss window  motor left at
+musr_focusing_1               45.040     0.047            [44.761, 45.459]         44.824
+musr_focusing_2               58.565     0.017            [58.520, 58.610]         58.506
+correlation: musr_focusing_1-musr_focusing_2 -0.41
+setpoint resolution: musr_focusing_1 0.001, musr_focusing_2 0.001
+1-sigma: spread of the optimum under re-measurement noise (tests on a toy problem found it ~1.3-2x too small; treat as a lower estimate). Upper-bound interval: GP-posterior, conservative. Excludes kernel mis-specification, motor repeatability and drift.
+==============================Stage 2/3==============================
+NOW OPTIMISING collimation with noise multiplier 0.01
+Moving motors ['musr_slits']
+Live plots aren't possible for 1D optimisations; continuing without a live plot for this stage.
+  1: x=[3.000], estimated minimum pending (collecting initial design)
+  2: x=[5.000], estimated minimum pending (collecting initial design)
+  3: x=[7.000], estimated minimum pending (collecting initial design)
+  4: x=[9.000], estimated minimum pending (collecting initial design)
+  5: x=[11.000], estimated minimum pending (collecting initial design)
+  6: x=[9.000], estimated minimum pending (collecting initial design)
+     best measured minimum: x=[9.000], metric=-1.5485354
+     GP estimated minimum: x=[9.284], predicted_metric=-1.4860929 (posterior mean, 1024 Sobol points + measurements)
+Required search accuracy reached (KG=0.00517423 < accuracy=0.0154854).
+Final best measured point: x=[9.000], metric=-1.5485354
+Final GP posterior-mean minimum: x=[9.282], predicted_metric=-1.4860932
+Moving to GP posterior-mean minimum for confirmation: x=[9.282]
+GP-minimum confirmation: metric=-1.4938579, best_measured_metric=-1.5485354, acceptance_limit=-1.4277947 (best measured + 2 x noise_sigma=0.0603704)
+GP minimum confirmed; keeping the motors there.
+Stage 2 (collimation) fitted GP: length_scales=musr_slits=6.43923; sigma=0.485052; noise_sigma=0.0603704; SNR=8.0346
+Stage 2 (collimation): using the centre of the 1%-loss window for musr_slits
+Stage 1 (collimation):
+PV                     model optimum   1-sigma              1%-loss window  motor left at
+musr_slits            [8.797, 9.859]     range              [8.797, 9.859]          9.328
+setpoint resolution: musr_slits 0.001
+1-sigma: spread of the optimum under re-measurement noise (tests on a toy problem found it ~1.3-2x too small; treat as a lower estimate). Upper-bound interval: GP-posterior, conservative. Excludes kernel mis-specification, motor repeatability and drift.
+==============================Stage 3/3==============================
+NOW OPTIMISING steering with noise multiplier 0.005
+Moving motors ['musr_steering_1', 'musr_steering_2']
+  1: x=[-0.309, 0.508], estimated minimum pending (collecting initial design)
+  2: x=[0.380, -0.095], estimated minimum pending (collecting initial design)
+  3: x=[0.105, 1.009], estimated minimum pending (collecting initial design)
+  4: x=[-0.185, -0.821], estimated minimum pending (collecting initial design)
+  5: x=[-0.058, 0.837], estimated minimum pending (collecting initial design)
+  6: x=[0.025, -0.950], estimated minimum pending (collecting initial design)
+  7: x=[0.251, 0.046], estimated minimum pending (collecting initial design)
+  8: x=[-0.233, -0.533], estimated minimum pending (collecting initial design)
+  9: x=[-0.277, 1.105], estimated minimum pending (collecting initial design)
+ 10: x=[0.207, -0.692], estimated minimum pending (collecting initial design)
+ 11: x=[0.380, -0.095], estimated minimum pending (collecting initial design)
+     best measured minimum: x=[0.380, -0.095], metric=-1.8292651
+     GP estimated minimum: x=[0.053, -0.266], predicted_metric=-2.0733082 (posterior mean, 1024 Sobol points + measurements)
+     next=[-0.183, -0.328], strategy=KG, KG=0.0243331, noise_sigma=0.0141353
+     best measured minimum: x=[-0.183, -0.328], metric=-2.3149266
+     GP estimated minimum: x=[-0.314, -0.302], predicted_metric=-2.3266051 (posterior mean, 1024 Sobol points + measurements)
+     next=[0.213, -0.263], strategy=KG, KG=0.0163588, noise_sigma=0.0141353
+     best measured minimum: x=[0.213, -0.263], metric=-2.6925242
+     GP estimated minimum: x=[0.500, -0.290], predicted_metric=-2.7548285 (posterior mean, 1024 Sobol points + measurements)
+     next=[0.500, -0.290], strategy=KG, KG=0.0429509, noise_sigma=0.0141353
+     best measured minimum: x=[0.213, -0.263], metric=-2.6925242
+     GP estimated minimum: x=[0.114, -0.270], predicted_metric=-2.7288581 (posterior mean, 1024 Sobol points + measurements)
+     next=[0.219, -0.321], strategy=KG, KG=0.0280885, noise_sigma=0.0141353
+     best measured minimum: x=[0.213, -0.263], metric=-2.6925242
+     GP estimated minimum: x=[0.133, -0.248], predicted_metric=-2.7335122 (posterior mean, 1024 Sobol points + measurements)
+     next=[0.133, -0.248], strategy=KG, KG=0.0134882, noise_sigma=0.0141353
+     best measured minimum: x=[0.133, -0.248], metric=-2.7535811
+     GP estimated minimum: x=[0.133, -0.248], predicted_metric=-2.7528513 (posterior mean, 1024 Sobol points + measurements)
+Required search accuracy reached (KG=0.00916082 < accuracy=0.0137679).
+Final best measured point: x=[0.133, -0.248], metric=-2.7535811
+Final GP posterior-mean minimum: x=[0.113, -0.246], predicted_metric=-2.7539679
+Moving to GP posterior-mean minimum for confirmation: x=[0.113, -0.246]
+GP-minimum confirmation: metric=-2.5856534, best_measured_metric=-2.7535811, acceptance_limit=-2.7253104 (best measured + 2 x noise_sigma=0.0141353)
+GP minimum confirmation was worse than expected; returning to the best measured point.
+Stage 3 (steering) fitted GP: length_scales=musr_steering_1=1.18509, musr_steering_2=0.52042; sigma=0.987888; noise_sigma=0.0141353; SNR=69.8878
+Stage 3 (steering): using the centre of the 1%-loss window for musr_steering_1
+Stage 2 (steering):
+PV                     model optimum   1-sigma              1%-loss window  motor left at
+musr_steering_1       [0.077, 0.198]     range              [0.077, 0.198]          0.138
+musr_steering_2               -0.262     0.012            [-0.289, -0.237]         -0.248
+correlation: musr_steering_1-musr_steering_2 -0.28
+setpoint resolution: musr_steering_1 0.001, musr_steering_2 0.001
+1-sigma: spread of the optimum under re-measurement noise (tests on a toy problem found it ~1.3-2x too small; treat as a lower estimate). Upper-bound interval: GP-posterior, conservative. Excludes kernel mis-specification, motor repeatability and drift.
+Final PV settings:
+  musr_steering_1 (IN:MUSR:KEPCO_04:CURRENT:SP): 0.138
+  musr_steering_2 (IN:MUSR:KEPCO_05:CURRENT:SP): -0.248
+  musr_focusing_1 (IN:MUONFE:GENESYS_03:1:CURR:SP): 44.824
+  musr_focusing_2 (IN:MUONFE:GENESYS_03:2:CURR:SP): 58.506
+  musr_slits (IN:MUSR:MUONJAWS_01:POSN:SP): 9.328
+Total measurements: 41
+Position uncertainties by stage:
+Stage 0 (focusing):
+PV                     model optimum   1-sigma              1%-loss window  motor left at
+musr_focusing_1               45.040     0.047            [44.761, 45.459]         44.824
+musr_focusing_2               58.565     0.017            [58.520, 58.610]         58.506
+correlation: musr_focusing_1-musr_focusing_2 -0.41
+setpoint resolution: musr_focusing_1 0.001, musr_focusing_2 0.001
+1-sigma: spread of the optimum under re-measurement noise (tests on a toy problem found it ~1.3-2x too small; treat as a lower estimate). Upper-bound interval: GP-posterior, conservative. Excludes kernel mis-specification, motor repeatability and drift.
+
+Stage 1 (collimation):
+PV                     model optimum   1-sigma              1%-loss window  motor left at
+musr_slits            [8.797, 9.859]     range              [8.797, 9.859]          9.328
+setpoint resolution: musr_slits 0.001
+1-sigma: spread of the optimum under re-measurement noise (tests on a toy problem found it ~1.3-2x too small; treat as a lower estimate). Upper-bound interval: GP-posterior, conservative. Excludes kernel mis-specification, motor repeatability and drift.
+
+Stage 2 (steering):
+PV                     model optimum   1-sigma              1%-loss window  motor left at
+musr_steering_1       [0.077, 0.198]     range              [0.077, 0.198]          0.138
+musr_steering_2               -0.262     0.012            [-0.289, -0.237]         -0.248
+correlation: musr_steering_1-musr_steering_2 -0.28
+setpoint resolution: musr_steering_1 0.001, musr_steering_2 0.001
+1-sigma: spread of the optimum under re-measurement noise (tests on a toy problem found it ~1.3-2x too small; treat as a lower estimate). Upper-bound interval: GP-posterior, conservative. Excludes kernel mis-specification, motor repeatability and drift.
