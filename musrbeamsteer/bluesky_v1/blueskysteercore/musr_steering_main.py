@@ -84,10 +84,10 @@ class MetricConfig:
         "integrated_asymmetry",
         "pca",
     )
-    time_window_ns: tuple[float, float] = (0.0, 30000.0)
+    time_window_ns: tuple[float, float] = (500, 30000.0)
     rebin: int = 1
-    alpha: float = 1.0
-    background_asymmetry: float = 0.2
+    alpha: float = 1.53
+    background_asymmetry: float = 0.27
     min_bin_counts: float = 10.0
 
 
@@ -122,7 +122,7 @@ class LivePlotConfig:
     grid_size: int = 65
     minimum_points: int = 1024
     asymmetry_rebin: int = 8
-    asymmetry_time_window_ns: tuple[float, float] = (0.0, 32000.0)
+    asymmetry_time_window_ns: tuple[float, float] = (500, 32000.0)
     image_path: str | None = None
     video_path: str | None = None
 
@@ -149,9 +149,9 @@ class SteeringConfig:
         "collimation",
     )
 
-    use_synthetic_data: bool = True
-    use_synthetic_motors: bool = True
-    max_periods: int = 60
+    use_synthetic_data: bool = False
+    use_synthetic_motors: bool = False
+    max_periods: int = 37
     period_per_point: bool = True
     benchmark_acq: bool = False
     instrument: str = "MUSR_LONGITUDINAL"
@@ -208,7 +208,7 @@ class SteeringConfig:
     final_position: FinalPosition = "best_measured"
     # Centre broad loss windows or edge-limited ranges when choosing the final position.
     plateau_aware_final_position: bool = True
-    random_seed: int = 20261023
+    random_seed: int = 20261142
 
     # Optional reuse of learned information when a motor is optimised again.
     # GP warm-starting is disabled by default; trust-region narrowing remains
@@ -845,7 +845,10 @@ def _sobol_initial_coordinates(
         or not 0 <= edge_margin_fraction < 0.5
     ):
         raise ValueError("Invalid Sobol bounds or initial-design edge margin")
-
+        
+    from numpy import random
+    random_state = random.randint(100) 
+    
     dimension = bounds_array.shape[0]
     point_count = 5 * dimension
     power = (point_count - 1).bit_length()
@@ -987,6 +990,7 @@ def make_plan(config: SteeringConfig | None = None):
     """Return sequential optimisation plans for configured stage selectors."""
     cfg = config or SteeringConfig()
     cfg.validate()
+
 
     from ophyd_async.plan_stubs import ensure_connected
     import bluesky.plan_stubs as bps

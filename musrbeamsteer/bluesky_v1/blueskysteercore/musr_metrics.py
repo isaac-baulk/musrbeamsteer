@@ -175,11 +175,12 @@ def asym_diff_count_rate_metric(
         if not np.any(valid):
             raise ValueError('No valid time bins for asymmetry difference squared count rate')
         weights = 1.0 / np.square(sigma[valid])
-
+        
+        """
         if background_asym is not None:
             initial_asymmetry = background_asym
-        else:
-            initial_asymmetry = asymmetry[valid][0] #proxy for silver background asymmetry
+        """
+        initial_asymmetry = asymmetry[valid][0] #proxy for silver background asymmetry
 
         integrated_asymmetry = float(np.average(asymmetry[valid], weights=weights))
         integrated_asymmetry_diff = integrated_asymmetry - initial_asymmetry

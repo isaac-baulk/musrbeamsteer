@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import math
 from typing import Literal
+import asyncio
 
 
 def _epics_pv(pv: str, default_transport: Literal["ca", "pva"]) -> str:
@@ -76,11 +77,26 @@ def make_setpoint_readback_axis(
             target = float(value)
             if not math.isfinite(target) or not lower <= target <= upper:
                 raise ValueError(f"{name} target {target} outside configured limits {(lower, upper)}")
-            await self.setpoint.set(target, timeout=timeout)
-            await wait_for_value(
-                self.readback,
-                lambda actual: abs(float(actual) - target) <= tolerance,
-                timeout=timeout,
-            )
+             
+            max_retries = 3
+            retry_delay = 1.0
+            
+            for attempt in range(max_retries + 1):
+                print(f'Attempting to set {name} at {target}')
+                await self.setpoint.set(target, timeout=timeout)
+                try:
+                    await wait_for_value(
+                        self.readback,
+                        lambda actual: abs(float(actual) - target) <= tolerance,
+                        timeout=timeout,
+                    )
+                except TimeoutError as exc:
+                    if attempt == max_retries:
+                        print('failed to connect')
+                        raise
+                    
+                    print('retrying setpoint after timeout')
+                    await asyncio.sleep(retry_delay)
+                
 
     return SetpointReadbackAxis()
