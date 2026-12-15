@@ -84,7 +84,7 @@ class MetricConfig:
         "integrated_asymmetry",
         "pca",
     )
-    time_window_ns: tuple[float, float] = (500, 30000.0)
+    time_window_ns: tuple[float, float] = (500, 30000.0) #cuts from time zero
     rebin: int = 1
     alpha: float = 1.53
     background_asymmetry: float = 0.27
