@@ -78,10 +78,10 @@ def make_setpoint_readback_axis(
             if not math.isfinite(target) or not lower <= target <= upper:
                 raise ValueError(f"{name} target {target} outside configured limits {(lower, upper)}")
              
-            max_retries = 3
+            max_retries = 5
             retry_delay = 1.0
             
-            for attempt in range(max_retries + 1):
+            for attempt in range(max_retries):
                 print(f'Attempting to set {name} at {target}')
                 await self.setpoint.set(target, timeout=timeout)
                 try:
@@ -90,13 +90,13 @@ def make_setpoint_readback_axis(
                         lambda actual: abs(float(actual) - target) <= tolerance,
                         timeout=timeout,
                     )
-                except TimeoutError as exc:
-                    if attempt == max_retries:
-                        print('failed to connect')
-                        raise
-                    
+                except TimeoutError:
                     print('retrying setpoint after timeout')
                     await asyncio.sleep(retry_delay)
-                
+                    continue  # Retry the setpoint command
+                else:
+                    break  # Success, exit the retry loop
+            else:
+                raise ValueError(f"Failed to set {name} to {target} after {max_retries} retries.")
 
     return SetpointReadbackAxis()
