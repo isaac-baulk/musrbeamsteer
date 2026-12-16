@@ -78,10 +78,12 @@ def read_config_json(path: str) -> SteeringConfig:
         rows = values["pv_df"]
         if not isinstance(rows, list) or any(not isinstance(row, dict) for row in rows):
             raise ValueError("pv_df must be a JSON array of row objects")
+        default_timeout = values.get("move_timeout_seconds", 30.0)
         values["pv_df"] = pd.DataFrame(
             [
                 {
                     **row,
+                    "timeout": row.get("timeout", default_timeout),
                     **(
                         {"safe_bounds": tuple(row["safe_bounds"])}
                         if "safe_bounds" in row else {}

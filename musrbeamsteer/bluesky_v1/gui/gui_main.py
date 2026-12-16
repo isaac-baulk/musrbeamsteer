@@ -6,6 +6,8 @@ from numpy import var
 
 import math
 import os
+prefix = os.environ.get("MYPVPREFIX", "IN:MUSR")
+
 import queue
 import sys
 import asyncio
@@ -69,6 +71,11 @@ class SteeringConfigGUI(tk.Tk):
         self._bind_conditions()
         self._refresh_all_conditions()
 
+        self._run_active = False
+        self._close_when_run_finished = False
+        self._run_state_lock = threading.Lock()
+        self._cancel_requested = False
+        self._run_engine_started = False
         self._re: RunEngine | None = None
         self._re_loop: asyncio.AbstractEventLoop | None = None
 
@@ -217,7 +224,8 @@ class SteeringConfigGUI(tk.Tk):
             btn_bar, text="Export Settings...", command=self._on_export_settings
         ).pack(side="left")
         # In the bottom button bar:
-        ttk.Button(btn_bar, text="Cancel", command=self.destroy).pack(side="right", padx=5)
+        ttk.Button(btn_bar, text="Cancel", command=self._on_cancel).pack(side="right", padx=5)
+        self.protocol("WM_DELETE_WINDOW", self._on_cancel)
 
         self.abort_btn = ttk.Button(btn_bar, text="Abort Run", command=self._on_abort, state="disabled")
         self.abort_btn.pack(side="right", padx=(0, 5))
@@ -319,6 +327,7 @@ class SteeringConfigGUI(tk.Tk):
             "safe_bounds": "(-1.0, 1.0)", "settle_seconds": "1.0",
             "minimum_step_size": "0.01", "precision": "3",
             "metric": "asym_diff_count_rate",
+            "timeout": str(self.move_timeout.get()),
         }
         if initial_values:
             defaults.update(initial_values)
@@ -328,7 +337,8 @@ class SteeringConfigGUI(tk.Tk):
         form.pack(fill="both", expand=True)
 
         for idx, col in enumerate(SteeringConfig.PV_COLUMNS):
-            ttk.Label(form, text=f"{col}:").grid(row=idx, column=0, sticky="w", pady=2, padx=(0, 8))
+            label = "Timeout (s):" if col == "timeout" else f"{col}:"
+            ttk.Label(form, text=label).grid(row=idx, column=0, sticky="w", pady=2, padx=(0, 8))
             var = tk.StringVar(value=str(defaults[col]))
             vars_map[col] = var
             if col == "type":
@@ -356,9 +366,12 @@ class SteeringConfigGUI(tk.Tk):
                     float(vars_map["minimum_step_size"].get()),
                     int(vars_map["precision"].get()),
                     vars_map["metric"].get(),
+                    float(vars_map["timeout"].get()),
                 ]
                 if not row_vals[0]:
                     raise ValueError("PV name cannot be empty.")
+                if not math.isfinite(row_vals[13]) or row_vals[13] <= 0:
+                    raise ValueError("PV timeout must be finite and > 0.")
             except Exception as exc:
                 messagebox.showerror("Invalid PV Row", str(exc), parent=modal)
                 return
@@ -394,11 +407,12 @@ class SteeringConfigGUI(tk.Tk):
                 float(v[10]),                           # minimum_step_size
                 int(v[11]),                             # precision
                 str(v[12]),                             # metric
+                float(v[13]),                           # timeout
             ])
         return pd.DataFrame(rows, columns=list(SteeringConfig.PV_COLUMNS))
 
     def _build_optimiser_tab(self) -> None:
-        self._add_row(self.tab_optimiser, 0, "Move Timeout (s):", ttk.Entry(self.tab_optimiser, textvariable=self.move_timeout))
+        self._add_row(self.tab_optimiser, 0, "Default Move Timeout (s):", ttk.Entry(self.tab_optimiser, textvariable=self.move_timeout))
         self._add_row(self.tab_optimiser, 1, "Max Measurements:", ttk.Entry(self.tab_optimiser, textvariable=self.max_measurements))
         self._add_row(self.tab_optimiser, 2, "Initial Repeats:", ttk.Entry(self.tab_optimiser, textvariable=self.initial_repeats))
         self._add_row(
@@ -996,6 +1010,11 @@ class SteeringConfigGUI(tk.Tk):
         self.tab_monitor.start_monitoring(
             png_path, cfg.live_plot.video_path, str(console_log_path)
         )
+        self._run_active = True
+        self._close_when_run_finished = False
+        with self._run_state_lock:
+            self._cancel_requested = False
+            self._run_engine_started = False
 
         def _worker() -> None:
             orig_stdout, orig_stderr = sys.stdout, sys.stderr
@@ -1008,24 +1027,59 @@ class SteeringConfigGUI(tk.Tk):
             self._re = re
             self._re_loop = loop
             try:
-                re(plan)
+                with self._run_state_lock:
+                    cancel_before_start = self._cancel_requested
+                    if not cancel_before_start:
+                        self._run_engine_started = True
+                if cancel_before_start:
+                    print("\n[CANCELLED] Optimisation cancelled before starting.\n")
+                else:
+                    re(plan)
             except RunEngineInterrupted:
-                print("\n[ABORTED] Optimisation aborted by user.\n")
+                with self._run_state_lock:
+                    cancelled = self._cancel_requested
+                status = "CANCELLED" if cancelled else "ABORTED"
+                print(f"\n[{status}] Optimisation stopped by user.\n")
+            except asyncio.CancelledError:
+                print("\n[CANCELLED] Optimisation cancelled.\n")
             except Exception as exc:
                 print(f"\n[ERROR] Optimisation failed: {exc}\n", file=sys.stderr)
             finally:
                 self._re = None
                 self._re_loop = None
-                loop.call_soon_threadsafe(loop.stop)
-                re._th.join()
-                loop.close()
-                sys.stdout, sys.stderr = orig_stdout, orig_stderr
-                self.after(0, self._on_run_finished)
+                try:
+                    loop.call_soon_threadsafe(loop.stop)
+                    re._th.join()
+                    loop.close()
+                finally:
+                    with self._run_state_lock:
+                        self._run_engine_started = False
+                    sys.stdout, sys.stderr = orig_stdout, orig_stderr
+                    self.after(0, self._on_run_finished)
 
         threading.Thread(target=_worker, daemon=True).start()
 
 
+    def _on_cancel(self) -> None:
+        if not self._run_active:
+            self.destroy()
+            return
+        self._close_when_run_finished = True
+        with self._run_state_lock:
+            self._cancel_requested = True
+        self._on_abort()
+
+
     def _on_abort(self) -> None:
+        if not self._run_active:
+            return
+        with self._run_state_lock:
+            engine_started = self._run_engine_started
+            if not engine_started:
+                self._cancel_requested = True
+        if not engine_started:
+            self.tab_monitor.append_text("\n[CANCELLED] Cancelling before the run starts...\n")
+            return
         if self._re is None or self._re_loop is None or self._re_loop.is_closed():
             return
         self.abort_btn.configure(state="disabled")
@@ -1035,8 +1089,11 @@ class SteeringConfigGUI(tk.Tk):
 
     def _on_run_finished(self) -> None:
         self.tab_monitor.stop_monitoring()
+        self._run_active = False
         self.run_btn.configure(state="normal")
         self.abort_btn.configure(state="disabled")
+        if self._close_when_run_finished:
+            self.destroy()
 
 # =========================== 2. LIVE GUI ===============================
 

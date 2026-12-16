@@ -388,6 +388,58 @@ def test_synthetic_motors_start_at_initial_position_not_search_guess():
     assert slit.initial_guess == 6.0
 
 
+def test_each_configured_pv_timeout_is_used_for_synthetic_and_live_motors(
+    monkeypatch,
+):
+    from types import SimpleNamespace
+
+    from ..blueskysteercore import musr_steering_main as steering
+
+    config = steering.SteeringConfig(use_synthetic_data=True)
+    timeouts = [5.0, 7.0, 9.0, 11.0, 45.0]
+    config.pv_df["timeout"] = timeouts
+
+    beamline = steering._build_synthetic_beamline(config)
+    assert [element.timeout for element in beamline.elements] == timeouts
+
+    live_timeouts = []
+    monkeypatch.setattr(
+        steering,
+        "make_setpoint_readback_axis",
+        lambda **kwargs: (
+            live_timeouts.append(kwargs["timeout"]) or SimpleNamespace()
+        ),
+    )
+    config.live_plot.plot_live = False
+    config.report_uncertainty = False
+    plan = steering.make_plan(config)
+    plan.close()
+
+    assert live_timeouts == timeouts
+
+
+@pytest.mark.parametrize("timeout", [0.0, -1.0, float("nan"), "invalid"])
+def test_config_rejects_invalid_per_pv_timeout(timeout):
+    from ..blueskysteercore.musr_steering_main import SteeringConfig
+
+    config = SteeringConfig()
+    config.pv_df["timeout"] = config.pv_df["timeout"].astype(object)
+    config.pv_df.loc[0, "timeout"] = timeout
+
+    with pytest.raises(ValueError, match="Invalid timeout"):
+        config.validate()
+
+
+@pytest.mark.parametrize("timeout", [0.0, -1.0, float("nan")])
+def test_config_rejects_invalid_default_move_timeout(timeout):
+    from ..blueskysteercore.musr_steering_main import SteeringConfig
+
+    config = SteeringConfig(move_timeout_seconds=timeout)
+
+    with pytest.raises(ValueError, match="move_timeout_seconds"):
+        config.validate()
+
+
 def test_example_optimisation_stage_accepts_group_selector(monkeypatch):
     from musrbeamsteer.bluesky_v1.blueskysteercore import musr_steering_main as example
 

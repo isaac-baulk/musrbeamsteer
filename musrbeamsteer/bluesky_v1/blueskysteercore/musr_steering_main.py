@@ -4,6 +4,8 @@ Configure via ``SteeringConfig`` (or pass a custom instance from a GUI/script
 to ``make_plan(config)``).
 """
 from __future__ import annotations
+import os
+prefix = os.environ.get("MYPVPREFIX", "IN:MUSR")
 
 from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
@@ -66,11 +68,11 @@ def default_pv_df() -> pd.DataFrame:
     return pd.DataFrame(
         columns=list(SteeringConfig.PV_COLUMNS),
         data=[
-            ["musr_steering_1", "steering", [1, 3], "IN:MUSR:KEPCO_04:CURRENT:SP", "IN:MUSR:KEPCO_04:CURRENT", 0.01, 0.0, 0.0, (-0.5, 0.5), 1.0, 0.01, 3, "asym_diff_count_rate"],
-            ["musr_steering_2", "steering", [1, 3], "IN:MUSR:KEPCO_05:CURRENT:SP", "IN:MUSR:KEPCO_05:CURRENT", 0.01, 0.0, 0.0, (-1.5, 1.5), 1.0, 0.01, 3, "asym_diff_count_rate"],
-            ["musr_focusing_1", "focusing", [2], "IN:MUONFE:GENESYS_03:1:CURR:SP", "IN:MUONFE:GENESYS_03:1:CURR", 0.01, 43.5, 43.5, (36.96, 50.02), 1.0, 0.01, 3, "asym_diff_count_rate"],
-            ["musr_focusing_2", "focusing", [2], "IN:MUONFE:GENESYS_03:2:CURR:SP", "IN:MUONFE:GENESYS_03:2:CURR", 0.01, 61.5, 61.5, (52.28, 70.72), 1.0, 0.01, 3, "asym_diff_count_rate"],
-            ["musr_slits", "collimation", [3], "IN:MUSR:MUONJAWS_01:POSN:SP", "IN:MUSR:MUONJAWS_01:POSN", 0.01, 12.0, 6.0, (2.0, 12.0), 1.0, 0.1, 3, "asym_diff_count_rate"],
+            ["musr_steering_1", "steering", [1, 3], "IN:MUSR:KEPCO_04:CURRENT:SP", "IN:MUSR:KEPCO_04:CURRENT", 0.01, 0.0, 0.0, (-0.5, 0.5), 1.0, 0.01, 3, "asym_diff_count_rate", 10.0],
+            ["musr_steering_2", "steering", [1, 3], "IN:MUSR:KEPCO_05:CURRENT:SP", "IN:MUSR:KEPCO_05:CURRENT", 0.01, 0.0, 0.0, (-1.5, 1.5), 1.0, 0.01, 3, "asym_diff_count_rate", 10.0],
+            ["musr_focusing_1", "focusing", [2], "IN:MUONFE:GENESYS_03:1:CURR:SP", "IN:MUONFE:GENESYS_03:1:CURR", 0.01, 43.5, 43.5, (36.96, 50.02), 1.0, 0.01, 3, "asym_diff_count_rate", 10.0],
+            ["musr_focusing_2", "focusing", [2], "IN:MUONFE:GENESYS_03:2:CURR:SP", "IN:MUONFE:GENESYS_03:2:CURR", 0.01, 61.5, 61.5, (52.28, 70.72), 1.0, 0.01, 3, "asym_diff_count_rate", 10.0],
+            ["musr_slits", "collimation", [3], "IN:MUSR:MUONJAWS_01:POSN:SP", "IN:MUSR:MUONJAWS_01:POSN", 0.01, 12.0, 6.0, (2.0, 12.0), 1.0, 0.1, 3, "asym_diff_count_rate", 45.0],
         ],
     )
 
@@ -141,7 +143,7 @@ class SteeringConfig:
     PV_COLUMNS: ClassVar[tuple[str, ...]] = (
         "name", "type", "group", "setpoint_pv", "readback_pv", "tolerance",
         "initial_position", "initial_guess", "safe_bounds", "settle_seconds",
-        "minimum_step_size", "precision", "metric",
+        "minimum_step_size", "precision", "metric", "timeout",
     )
     PV_TYPES: ClassVar[tuple[str, ...]] = (
         "steering",
@@ -257,6 +259,14 @@ class SteeringConfig:
             raise ValueError(
             "output_basename must be a filename core without path separators."
             )
+        try:
+            default_timeout = float(self.move_timeout_seconds)
+        except (TypeError, ValueError):
+            raise ValueError(
+            "move_timeout_seconds must be finite and > 0."
+            ) from None
+        if not np.isfinite(default_timeout) or default_timeout <= 0:
+            raise ValueError("move_timeout_seconds must be finite and > 0.")
         if set(self.pv_df.columns) != required:
             raise ValueError(f"pv_df columns must be exactly {sorted(required)}")
         if self.pv_df.empty or self.pv_df["name"].duplicated().any():
@@ -318,6 +328,12 @@ class SteeringConfig:
                 raise ValueError(f"initial_guess outside safe_bounds for {pv_name!r}")
             if row.settle_seconds < 0 or row.tolerance <= 0:
                 raise ValueError(f"Invalid timing/tolerance for {pv_name!r}")
+            try:
+                timeout = float(row.timeout)
+            except (TypeError, ValueError):
+                raise ValueError(f"Invalid timeout for {pv_name!r}") from None
+            if not np.isfinite(timeout) or timeout <= 0:
+                raise ValueError(f"Invalid timeout for {pv_name!r}")
             if not isinstance(row.precision, (int, np.integer)) or row.precision < 0:
                 raise ValueError(f"Invalid precision for {pv_name!r}")
             if row.type == "steering":
@@ -401,7 +417,7 @@ def _build_synthetic_beamline(config: SteeringConfig) -> SyntheticBeamline:
             safe_bounds=tuple(row.safe_bounds),
             initial_value=float(row.initial_position),
             readback_tolerance=float(row.tolerance),
-            timeout=config.move_timeout_seconds,
+            timeout=float(row.timeout),
         )
         if row.type == "steering":
             elements.append(
@@ -1028,7 +1044,7 @@ def make_plan(config: SteeringConfig | None = None):
                 setpoint_pv=row.setpoint_pv,
                 readback_pv=row.readback_pv,
                 tolerance=float(row.tolerance),
-                timeout=cfg.move_timeout_seconds,
+                timeout=float(row.timeout),
                 limits=tuple(row.safe_bounds),
             )
             for row in rows

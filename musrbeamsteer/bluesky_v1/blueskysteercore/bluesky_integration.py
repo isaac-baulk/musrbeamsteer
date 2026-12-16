@@ -378,7 +378,7 @@ def minimize_plan(
                         print(f"GP fit warning -> random exploration: {message}")
             if verbose >= 2:
                 print(
-                    "     next="
+                    "     next measurement="
                     f"{_format_coordinate(coordinate, digits)}, "
                     f"strategy={'random' if proposal.random_exploration else 'KG'}, "
                     f"KG={kg:.6g}, noise_sigma={proposal.noise_std:.6g}"

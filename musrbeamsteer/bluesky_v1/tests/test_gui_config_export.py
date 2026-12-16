@@ -46,6 +46,19 @@ def test_json_import_round_trips_exported_settings(tmp_path):
     )
 
 
+def test_json_import_uses_default_timeout_for_legacy_pv_rows(tmp_path):
+    settings = _json_compatible(SteeringConfig())
+    settings["move_timeout_seconds"] = 12.5
+    for row in settings["pv_df"]:
+        row.pop("timeout")
+    path = tmp_path / "legacy-settings.json"
+    path.write_text(json.dumps(settings), encoding="utf-8")
+
+    imported = read_config_json(str(path))
+
+    assert imported.pv_df["timeout"].tolist() == [12.5] * len(imported.pv_df)
+
+
 @pytest.mark.parametrize("basename", ["", ".", "..", "folder\\run", "run/name"])
 def test_config_rejects_output_basename_that_is_not_a_filename_core(basename):
     config = SteeringConfig(output_basename=basename)
