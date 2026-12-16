@@ -8,7 +8,14 @@ from time import time
 from typing import Any
 
 
-LOG_PATH = Path("benchmark_acq.log")
+OUTPUT_DIR = Path(__file__).resolve().parents[1] / "outputs"
+LOG_PATH = OUTPUT_DIR / "benchmark_acq.log"
+
+
+def output_path(basename: str, role: str, suffix: str) -> Path:
+    """Build a role-specific output path from the configured shared basename."""
+    OUTPUT_DIR.mkdir(parents=True, exist_ok=True)
+    return OUTPUT_DIR / f"{basename}_{role}{suffix}"
 
 
 def duration_as_dict(duration: Any) -> dict[str, Any]:

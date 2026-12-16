@@ -31,6 +31,7 @@ bluesky-v1 = [
     "pillow",
     "scikit-learn",
     "scipy",
+    "PyQt6",
 ]
 genie-mantid = [
     "genie_python",

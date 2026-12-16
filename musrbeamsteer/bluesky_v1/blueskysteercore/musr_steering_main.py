@@ -14,7 +14,7 @@ import pandas as pd
 from scipy.stats import qmc
 
 from .acquisition import make_live_ibex_dae_acquire, make_synthetic_acquire
-from .benchmarking import BenchmarkRecorder
+from .benchmarking import BenchmarkRecorder, output_path
 from .bluesky_integration import minimize_plan
 from .gp_kg_minimizer import (
     GPFitWarning,
@@ -154,6 +154,8 @@ class SteeringConfig:
     max_periods: int = 37
     period_per_point: bool = True
     benchmark_acq: bool = False
+    output_basename: str = "musr_beam_steering"
+    export_video: bool = False
     instrument: str = "MUSR_LONGITUDINAL"
 
     pv_df: pd.DataFrame = field(default_factory=default_pv_df)
@@ -243,6 +245,18 @@ class SteeringConfig:
         """Validate PV table, bounds, offsets, and stage selectors."""
         required = set(SteeringConfig.PV_COLUMNS)
 
+        if (
+            not self.output_basename
+            or self.output_basename in (".", "..")
+            or any(
+                character in self.output_basename
+                for character in '<>:"/\\|?*'
+            )
+            or self.output_basename.endswith((".", " "))
+        ):
+            raise ValueError(
+            "output_basename must be a filename core without path separators."
+            )
         if set(self.pv_df.columns) != required:
             raise ValueError(f"pv_df columns must be exactly {sorted(required)}")
         if self.pv_df.empty or self.pv_df["name"].duplicated().any():
@@ -1020,7 +1034,15 @@ def make_plan(config: SteeringConfig | None = None):
             for row in rows
         ]
 
-    recorder = BenchmarkRecorder() if cfg.benchmark_acq else None
+    recorder = (
+        BenchmarkRecorder(
+            log_path=output_path(
+                cfg.output_basename, "benchmark_acq", ".log"
+            )
+        )
+        if cfg.benchmark_acq
+        else None
+    )
     if cfg.use_synthetic_data:
         acquire_full = make_synthetic_acquire(_full_simulator(cfg, beamline))
         dae = None

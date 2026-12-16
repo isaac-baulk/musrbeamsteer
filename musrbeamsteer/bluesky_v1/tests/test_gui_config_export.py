@@ -30,6 +30,8 @@ def test_json_export_includes_all_config_fields_and_nested_values(tmp_path):
 
 def test_json_import_round_trips_exported_settings(tmp_path):
     config = SteeringConfig()
+    config.output_basename = "beam_test"
+    config.export_video = True
     config.duration = AcquisitionDuration.seconds(2.5)
     config.metric.time_window_ns = (25.0, 12000.0)
     config.live_plot.axes = (0, 2)
@@ -42,6 +44,14 @@ def test_json_import_round_trips_exported_settings(tmp_path):
     assert _json_compatible(imported) == json.loads(
         path.read_text(encoding="utf-8")
     )
+
+
+@pytest.mark.parametrize("basename", ["", ".", "..", "folder\\run", "run/name"])
+def test_config_rejects_output_basename_that_is_not_a_filename_core(basename):
+    config = SteeringConfig(output_basename=basename)
+
+    with pytest.raises(ValueError, match="output_basename"):
+        config.validate()
 
 
 def test_json_import_rejects_unknown_settings(tmp_path):

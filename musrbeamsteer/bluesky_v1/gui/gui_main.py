@@ -28,6 +28,7 @@ from musrbeamsteer.bluesky_v1.blueskysteercore.musr_steering_main import (
     default_pv_df,
     make_plan,
 )
+from musrbeamsteer.bluesky_v1.blueskysteercore.benchmarking import output_path
 from musrbeamsteer.bluesky_v1.gui.config_export import (
     read_config_json,
     write_config_json,
@@ -84,6 +85,8 @@ class SteeringConfigGUI(tk.Tk):
         self.period_per_point = tk.BooleanVar(value=defaults.period_per_point)
         self.max_periods = tk.IntVar(value=defaults.max_periods)
         self.benchmark_acq = tk.BooleanVar(value=defaults.benchmark_acq)
+        self.output_basename = tk.StringVar(value=defaults.output_basename)
+        self.export_video = tk.BooleanVar(value=defaults.export_video)
 
         # Duration
         self.duration_mode = tk.StringVar(value=defaults.duration.unit.value)
@@ -165,7 +168,6 @@ class SteeringConfigGUI(tk.Tk):
         # Live Plot
         self.plot_live = tk.BooleanVar(value=live_plot.plot_live)
         self.plot_image_path = tk.StringVar(value=live_plot.image_path or "")
-        self.plot_video_path = tk.StringVar(value=live_plot.video_path or "")
         self.plot_axes = tk.StringVar(
             value="" if live_plot.axes is None else repr(live_plot.axes)
         )
@@ -446,6 +448,9 @@ class SteeringConfigGUI(tk.Tk):
                          values=["fraction", "noise", "none"], state="readonly")
         )
         self._add_row(thresh_frame, 1, "Baseline Metric:", ttk.Entry(thresh_frame, textvariable=self.accuracy_baseline))
+        self._add_row(self.tab_optimiser, 12, "Metric Rebin:", ttk.Entry(self.tab_optimiser, textvariable=self.metric_rebin))
+        self._add_row(self.tab_optimiser, 13, "Time zero (ns):", ttk.Entry(self.tab_optimiser, textvariable=self.metric_t_min))
+        self._add_row(self.tab_optimiser, 14, "Time max (ns):", ttk.Entry(self.tab_optimiser, textvariable=self.metric_t_max))
 
     def _build_synthetic_tab(self) -> None:
         self._add_row(self.tab_synthetic, 0, "True Centers (list):", ttk.Entry(self.tab_synthetic, textvariable=self.center_str))
@@ -591,14 +596,11 @@ class SteeringConfigGUI(tk.Tk):
         ttk.Label(self.tab_plot, text="Save Image Path (optional):").grid(row=1, column=0, sticky="w", pady=4)
         ttk.Entry(self.tab_plot, textvariable=self.plot_image_path).grid(row=1, column=1, sticky="ew", pady=4)
         ttk.Button(self.tab_plot, text="Browse...", command=self._browse_plot_path).grid(row=1, column=2, padx=(5, 0))
-        ttk.Label(self.tab_plot, text="Save Video Path (optional):").grid(row=2, column=0, sticky="w", pady=4)
-        ttk.Entry(self.tab_plot, textvariable=self.plot_video_path).grid(row=2, column=1, sticky="ew", pady=4)
-        ttk.Button(self.tab_plot, text="Browse...", command=self._browse_video_path).grid(row=2, column=2, padx=(5, 0))
         self.tab_plot.columnconfigure(1, weight=1)
 
         # Conditionally active plot options
         self.plot_options_frame = ttk.LabelFrame(self.tab_plot, text="Plot Options", padding=8)
-        self.plot_options_frame.grid(row=3, column=0, columnspan=3, sticky="ew", pady=10)
+        self.plot_options_frame.grid(row=2, column=0, columnspan=3, sticky="ew", pady=10)
         self._add_row(self.plot_options_frame, 0, "Plot Axes (blank=default):", ttk.Entry(self.plot_options_frame, textvariable=self.plot_axes))
         self._add_row(self.plot_options_frame, 1, "Grid Size:", ttk.Entry(self.plot_options_frame, textvariable=self.plot_grid_size))
         self._add_row(self.plot_options_frame, 2, "Minimum Points:", ttk.Entry(self.plot_options_frame, textvariable=self.plot_min_points))
@@ -646,18 +648,18 @@ class SteeringConfigGUI(tk.Tk):
             text="Use Plateau-Aware Final Position",
             variable=self.plateau_aware_final_position,
         ).grid(row=9, column=0, columnspan=2, sticky="w")
+        self._add_row(
+            self.tab_advanced, 10, "Output Filename Core:",
+            ttk.Entry(self.tab_advanced, textvariable=self.output_basename),
+        )
+        ttk.Checkbutton(
+            self.tab_advanced, text="Export Video", variable=self.export_video
+        ).grid(row=11, column=0, columnspan=2, sticky="w")
 
     def _browse_plot_path(self) -> None:
         path = filedialog.asksaveasfilename(defaultextension=".png", filetypes=[("PNG Image", "*.png")])
         if path:
             self.plot_image_path.set(path)
-
-    def _browse_video_path(self) -> None:
-        path = filedialog.asksaveasfilename(
-            defaultextension=".mp4", filetypes=[("MP4 Video", "*.mp4")]
-        )
-        if path:
-            self.plot_video_path.set(path)
 
     # ---------- Conditional State Logic ----------
     def _bind_conditions(self) -> None:
@@ -666,7 +668,7 @@ class SteeringConfigGUI(tk.Tk):
         self.verbose.trace_add("write", lambda *_: self._update_verbose())
         self.plot_live.trace_add("write", lambda *_: self._update_plot_options())
         self.plot_image_path.trace_add("write", lambda *_: self._update_plot_options())
-        self.plot_video_path.trace_add("write", lambda *_: self._update_plot_options())
+        self.export_video.trace_add("write", lambda *_: self._update_plot_options())
 
     def _refresh_all_conditions(self) -> None:
         self._update_synthetic_and_dae()
@@ -692,7 +694,7 @@ class SteeringConfigGUI(tk.Tk):
         needs_plot = (
             self.plot_live.get()
             or bool(self.plot_image_path.get().strip())
-            or bool(self.plot_video_path.get().strip())
+            or self.export_video.get()
         )
         set_children_state(self.plot_options_frame, enabled=needs_plot)
 
@@ -707,7 +709,13 @@ class SteeringConfigGUI(tk.Tk):
         aperture_half_width = float(aperture_raw) if aperture_raw else None
 
         plot_path = self.plot_image_path.get().strip() or None
-        video_path = self.plot_video_path.get().strip() or None
+        video_path = (
+            str(output_path(
+                self.output_basename.get().strip(), "video", ".mp4"
+            ))
+            if self.export_video.get()
+            else None
+        )
         plot_axes_raw = self.plot_axes.get().strip()
         plot_axes = tuple(ast.literal_eval(plot_axes_raw)) if plot_axes_raw else None
         steering_offsets = ast.literal_eval(self.steering_offsets.get())
@@ -756,6 +764,8 @@ class SteeringConfigGUI(tk.Tk):
             max_periods=self.max_periods.get(),
             period_per_point=self.period_per_point.get(),
             benchmark_acq=self.benchmark_acq.get(),
+            output_basename=self.output_basename.get().strip(),
+            export_video=self.export_video.get(),
             instrument=self.instrument.get(),
             pv_df=self._get_pv_df(),
             accuracy_mode=None if self.accuracy_mode.get() == "none" else self.accuracy_mode.get(),
@@ -806,6 +816,7 @@ class SteeringConfigGUI(tk.Tk):
             "period_per_point": config.period_per_point,
             "max_periods": config.max_periods,
             "benchmark_acq": config.benchmark_acq,
+            "output_basename": config.output_basename,
             "duration_mode": config.duration.unit.value,
             "duration_value": config.duration.value,
             "accuracy_mode": config.accuracy_mode or "none",
@@ -856,7 +867,9 @@ class SteeringConfigGUI(tk.Tk):
             "max_time_us": config.synthetic.max_time_us,
             "plot_live": config.live_plot.plot_live,
             "plot_image_path": config.live_plot.image_path or "",
-            "plot_video_path": config.live_plot.video_path or "",
+            "export_video": (
+                config.export_video or config.live_plot.video_path is not None
+            ),
             "plot_axes": (
                 "" if config.live_plot.axes is None
                 else repr(config.live_plot.axes)
@@ -942,6 +955,19 @@ class SteeringConfigGUI(tk.Tk):
         self._start_embedded_run(cfg)
 
     def _start_embedded_run(self, cfg: SteeringConfig) -> None:
+        if cfg.export_video:
+            cfg.live_plot.video_path = str(
+                output_path(cfg.output_basename, "video", ".mp4")
+            )
+        settings_path = output_path(
+            cfg.output_basename, "settings", ".json"
+        )
+        try:
+            write_config_json(cfg, str(settings_path))
+        except Exception as exc:
+            messagebox.showerror("Settings Export Failed", str(exc), parent=self)
+            return
+
         if (
             cfg.live_plot.plot_live
             or cfg.live_plot.image_path
@@ -964,7 +990,12 @@ class SteeringConfigGUI(tk.Tk):
         self.run_btn.configure(state="disabled")
         self.abort_btn.configure(state="normal")
         self.notebook.select(self.tab_monitor)
-        self.tab_monitor.start_monitoring(png_path, cfg.live_plot.video_path)
+        console_log_path = output_path(
+            cfg.output_basename, "console", ".log"
+        )
+        self.tab_monitor.start_monitoring(
+            png_path, cfg.live_plot.video_path, str(console_log_path)
+        )
 
         def _worker() -> None:
             orig_stdout, orig_stderr = sys.stdout, sys.stderr
@@ -1041,6 +1072,7 @@ class RunMonitorTab(ttk.Frame):
         self._video_temp_dir: tempfile.TemporaryDirectory | None = None
         self._video_frames: list[str] = []
         self._video_recording_error: str | None = None
+        self.console_log_path: str | None = None
         self.log_queue: queue.Queue[str] = queue.Queue()
 
         # Resizable split pane: Live Plot (top) | Console Output (bottom)
@@ -1096,19 +1128,29 @@ class RunMonitorTab(ttk.Frame):
         if not path:
             return
         self._flush_log_queue()
+        self._save_console_log(path, show_success=True)
+
+    def _save_console_log(self, path: str, *, show_success: bool = False) -> None:
         try:
             with open(path, "w", encoding="utf-8") as stream:
                 stream.write(self.console.get("1.0", "end-1c"))
         except OSError as exc:
             messagebox.showerror("Log Export Failed", str(exc), parent=self)
             return
-        messagebox.showinfo("Log Exported", f"Saved console log to:\n{path}", parent=self)
+        if show_success:
+            messagebox.showinfo(
+                "Log Exported", f"Saved console log to:\n{path}", parent=self
+            )
 
     def start_monitoring(
-        self, image_path: str | None, video_path: str | None = None
+        self,
+        image_path: str | None,
+        video_path: str | None = None,
+        console_log_path: str | None = None,
     ) -> None:
         self.image_path = image_path
         self.video_path = video_path
+        self.console_log_path = console_log_path
         if self._video_temp_dir is not None:
             self._video_temp_dir.cleanup()
         self._video_temp_dir = (
@@ -1133,6 +1175,9 @@ class RunMonitorTab(ttk.Frame):
         self._flush_log_queue()
         self._poll_image()
         self._polling = False
+        if self.console_log_path is not None:
+            self._save_console_log(self.console_log_path)
+            self.console_log_path = None
         self._finish_video_export()
 
     def _poll(self) -> None:
