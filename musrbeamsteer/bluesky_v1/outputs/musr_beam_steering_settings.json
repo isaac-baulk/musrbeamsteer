@@ -27,7 +27,8 @@
       "settle_seconds": 1.0,
       "minimum_step_size": 0.01,
       "precision": 3,
-      "metric": "asym_diff_count_rate"
+      "metric": "asym_diff_count_rate",
+      "timeout": 10.0
     },
     {
       "name": "musr_steering_2",
@@ -48,7 +49,8 @@
       "settle_seconds": 1.0,
       "minimum_step_size": 0.01,
       "precision": 3,
-      "metric": "asym_diff_count_rate"
+      "metric": "asym_diff_count_rate",
+      "timeout": 10.0
     },
     {
       "name": "musr_focusing_1",
@@ -68,7 +70,8 @@
       "settle_seconds": 1.0,
       "minimum_step_size": 0.01,
       "precision": 3,
-      "metric": "asym_diff_count_rate"
+      "metric": "asym_diff_count_rate",
+      "timeout": 10.0
     },
     {
       "name": "musr_focusing_2",
@@ -88,7 +91,8 @@
       "settle_seconds": 1.0,
       "minimum_step_size": 0.01,
       "precision": 3,
-      "metric": "asym_diff_count_rate"
+      "metric": "asym_diff_count_rate",
+      "timeout": 10.0
     },
     {
       "name": "musr_slits",
@@ -108,7 +112,8 @@
       "settle_seconds": 1.0,
       "minimum_step_size": 0.1,
       "precision": 3,
-      "metric": "asym_diff_count_rate"
+      "metric": "asym_diff_count_rate",
+      "timeout": 45.0
     }
   ],
   "accuracy_mode": "fraction",

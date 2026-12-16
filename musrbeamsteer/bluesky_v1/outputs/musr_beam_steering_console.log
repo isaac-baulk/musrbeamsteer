@@ -1,0 +1,8 @@
+Moving motors to configured initial positions...
+==============================Stage 1/4==============================
+NOW OPTIMISING steering with noise multiplier 0.01
+Moving motors ['musr_steering_1', 'musr_steering_2']
+  1: x=[-0.012, 0.281], estimated minimum pending (collecting initial design)
+  2: x=[0.308, -0.012], estimated minimum pending (collecting initial design)
+
+[ABORTING] Requesting RunEngine abort...

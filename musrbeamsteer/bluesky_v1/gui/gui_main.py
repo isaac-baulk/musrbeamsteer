@@ -6,6 +6,7 @@ from numpy import var
 
 import math
 import os
+import secrets
 prefix = os.environ.get("MYPVPREFIX", "IN:MUSR")
 
 import queue
@@ -266,6 +267,17 @@ class SteeringConfigGUI(tk.Tk):
                          values=["events", "good_frames", "seconds"], state="readonly")
         )
         self._add_row(dur_frame, 1, "Value:", ttk.Entry(dur_frame, textvariable=self.duration_value))
+        seed_frame = ttk.Frame(self.tab_general)
+        ttk.Entry(seed_frame, textvariable=self.random_seed).pack(
+            side="left", fill="x", expand=True
+        )
+        ttk.Button(
+            seed_frame, text="Generate", command=self._generate_random_seed
+        ).pack(side="left", padx=(5, 0))
+        self._add_row(self.tab_general, 5, "Random Seed:", seed_frame)
+
+    def _generate_random_seed(self) -> None:
+        self.random_seed.set(secrets.randbits(32))
 
 
     def _build_pv_tab(self) -> None:
@@ -472,7 +484,6 @@ class SteeringConfigGUI(tk.Tk):
         self._add_row(self.tab_synthetic, 2, "Sample Half Width (mm):", ttk.Entry(self.tab_synthetic, textvariable=self.sample_half_width))
         self._add_row(self.tab_synthetic, 3, "Aperture Half Width (blank=None):", ttk.Entry(self.tab_synthetic, textvariable=self.aperture_half_width))
         self._add_row(self.tab_synthetic, 4, "KT Delta (us^-1):", ttk.Entry(self.tab_synthetic, textvariable=self.kt_delta))
-        self._add_row(self.tab_synthetic, 5, "Random Seed:", ttk.Entry(self.tab_synthetic, textvariable=self.random_seed))
         self._add_row(self.tab_synthetic, 6, "Steering Scale (mm/unit):", ttk.Entry(self.tab_synthetic, textvariable=self.steering_mm_per_unit))
         self._add_row(self.tab_synthetic, 7, "Quadrupole Defocus Rate:", ttk.Entry(self.tab_synthetic, textvariable=self.quad_defocus_rate))
         self._add_row(self.tab_synthetic, 8, "Initial Asymmetry:", ttk.Entry(self.tab_synthetic, textvariable=self.initial_asymmetry))
@@ -1085,6 +1096,7 @@ class SteeringConfigGUI(tk.Tk):
         self.abort_btn.configure(state="disabled")
         self.tab_monitor.append_text("\n[ABORTING] Requesting RunEngine abort...\n")
         self._re_loop.call_soon_threadsafe(self._re.abort, "Aborted from GUI")
+        self.tab_monitor.stop_monitoring()
 
 
     def _on_run_finished(self) -> None:

@@ -875,9 +875,6 @@ def _sobol_initial_coordinates(
         or not 0 <= edge_margin_fraction < 0.5
     ):
         raise ValueError("Invalid Sobol bounds or initial-design edge margin")
-        
-    from numpy import random
-    random_state = random.randint(100) 
     
     dimension = bounds_array.shape[0]
     point_count = 5 * dimension
